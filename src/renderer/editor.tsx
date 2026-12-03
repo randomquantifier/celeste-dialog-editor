@@ -1,0 +1,220 @@
+import type {RenameIds} from './rename.ts';
+import type {DialogueDocument} from '../core/document.ts';
+import {t} from './language.ts';
+import {defaultKeymap, history, historyField, historyKeymap, isolateHistory} from '@codemirror/commands';
+import {Compartment, EditorState, Prec, Transaction} from '@codemirror/state';
+import {Decoration, EditorView, keymap, lineNumbers, MatchDecorator, ViewPlugin} from '@codemirror/view';
+import {useLayoutEffect, useRef} from 'react';
+import type {RefObject} from 'react';
+import type {LanguageSession} from './session.ts';
+import {defaultShortcuts, effects, planFormat} from './format.ts';
+import type {Effect, Shortcuts} from './format.ts';
+import {pageLayout, refreshVisualLabels, visualMode} from './visual.ts';
+import type {PageHeader, VisualEdit} from './widgets.ts';
+import type {UiLanguage} from '../i18n.ts';
+import type {TextEdit} from '../core/document.ts';
+
+const marks = {
+  comment: Decoration.mark({class: 'dialogue-comment'}),
+  portrait: Decoration.mark({class: 'dialogue-portrait'}),
+  reference: Decoration.mark({class: 'dialogue-reference'}),
+  command: Decoration.mark({class: 'dialogue-command'}),
+  flow: Decoration.mark({class: 'dialogue-flow'}),
+};
+
+const matcher = new MatchDecorator({
+  regexp: /^[\t ]*#.*$|\[[^\]\r\n]+\]|\{[^}\r\n]*\}/g,
+  decoration: match => {
+    const token = match[0].trimStart();
+    if (token.startsWith('#')) return marks.comment;
+    if (token.startsWith('[')) return marks.portrait;
+    if (/^\{(?:\+|savedata\b)/i.test(token)) return marks.reference;
+    if (/^\{(?:n|break|(?:silent_)?trigger\b|anchor\b|[.\d])/i.test(token)) return marks.flow;
+    return marks.command;
+  },
+});
+
+const highlighting = ViewPlugin.define(view => ({
+  decorations: matcher.createDeco(view),
+  update(update) {this.decorations = matcher.updateDeco(update, this.decorations);},
+}), {decorations: plugin => plugin.decorations});
+
+const extensions = [
+  history(), EditorView.lineWrapping,
+  // This editor has no syntax tree. Mod-i is available for Wave.
+  keymap.of([...defaultKeymap.filter(binding => binding.key !== 'Mod-i'), ...historyKeymap]),
+  EditorView.theme({}, {dark: true}),
+];
+
+const histories = new WeakMap<LanguageSession, Map<string, ReturnType<EditorState['toJSON']>>>();
+const fields = {history: historyField};
+
+export function rememberEditor(session: LanguageSession, id: string, view: EditorView) {
+  histories.get(session)?.set(id.toLowerCase(), view.state.toJSON(fields));
+}
+
+export function applyEditorRename(session: LanguageSession, document: DialogueDocument, edits: TextEdit[], ids: RenameIds) {
+  const cache = histories.get(session);
+  const previous = [...(cache ?? [])].flatMap(([id, json]) => {
+    if (!session.document.getEntry(id)) return [];
+    return [{id, json, body: session.projection(id)}];
+  });
+  session.applyStructure(document, edits, ids);
+  if (!cache) return;
+  cache.clear();
+  for (const {id, json, body} of previous) {
+    if (json.doc !== body.text) continue;
+    const key = id === ids.from.toLowerCase() ? ids.to.toLowerCase() : id;
+    const after = session.projection(key).text;
+    if (after === body.text) {cache.set(key, json); continue;}
+    const changes = edits.filter(edit => edit.from >= body.from && edit.to <= body.to).map(edit => ({
+      from: body.editorOffset(edit.from - body.from), to: body.editorOffset(edit.to - body.from), insert: edit.text,
+    }));
+    const state = EditorState.fromJSON(json, {extensions: [history()]}, fields);
+    const mapped = state.update({changes, annotations: Transaction.addToHistory.of(false)}).state;
+    if (mapped.doc.toString() === after) cache.set(key, mapped.toJSON(fields));
+  }
+}
+
+export type FormatChoices = {color: string; speed: string};
+
+export function formatSelection(view: EditorView, effect: Effect, value?: string | boolean, toggle = true) {
+  if (view.composing || view.compositionStarted) return false;
+  const {anchor, head} = view.state.selection.main;
+  return formatRange(view, anchor, head, effect, value, toggle);
+}
+
+function formatRange(view: EditorView, anchor: number, head: number, effect: Effect, value?: string | boolean, toggle = false) {
+  const plan = planFormat(view.state.doc.toString(), anchor, head, effect, value, toggle);
+  if (plan) {
+    view.dispatch({changes: plan.changes, selection: {anchor: plan.anchor, head: plan.head},
+      annotations: [Transaction.userEvent.of('input.format'), isolateHistory.of('full')], scrollIntoView: true});
+  }
+  view.focus();
+  return true;
+}
+
+export function insertCommand(view: EditorView, source: string) {
+  if (view.composing || view.compositionStarted) return;
+  const {from, to} = view.state.selection.main;
+  view.dispatch({changes: {from, to, insert: source}, selection: {anchor: from + source.length},
+    annotations: [Transaction.userEvent.of('input.command'), isolateHistory.of('full')], scrollIntoView: true});
+  view.focus();
+}
+
+export function EditorPane({session, id, viewRef, onChange, onError, language, active, mode,
+  shortcuts, choices, uiLocale, onActivate, onSelection, onCreate, headers, activePage, onPage, onVisualEdit}: {
+  session?: LanguageSession; id: string; viewRef: RefObject<EditorView | null>;
+  onChange: () => void; onError: (message: string) => void;
+  language: string; active: boolean; mode: 'source' | 'visual'; shortcuts: Shortcuts;
+  choices: FormatChoices; uiLocale: UiLanguage; onActivate: () => void; onSelection: (view?: EditorView) => void; onCreate: () => void;
+  headers?: PageHeader[]; activePage: number; onPage: (page: number) => void;
+  onVisualEdit: (edit: VisualEdit, anchor: HTMLElement, view: EditorView) => void;
+}) {
+  const parent = useRef<HTMLDivElement>(null);
+  const latest = useRef({onChange, onError, onSelection, choices, onPage, onVisualEdit});
+  latest.current = {onChange, onError, onSelection, choices, onPage, onVisualEdit};
+  const languageAttributes = useRef(new Compartment());
+  const presentation = useRef(new Compartment());
+  const shortcutKeys = useRef(new Compartment());
+  const visual = useRef<ReturnType<typeof visualMode> | null>(null);
+  if (!visual.current) visual.current = visualMode({
+    previewPage: page => latest.current.onPage(page),
+    edit: (edit, anchor, view) => latest.current.onVisualEdit(edit, anchor, view),
+    attribute: (view, run, effect, value) => {
+      const selection = view.state.selection.main;
+      const range = value === undefined && !selection.empty ? selection : run;
+      formatRange(view, range.from, range.to, effect, value ??
+        (effect === 'color' || effect === 'speed' ? latest.current.choices[effect] : true));
+    },
+  });
+  const initial = useRef({mode, shortcuts});
+  initial.current = {mode, shortcuts};
+  const contentLabels = () => EditorView.contentAttributes.of({'aria-label': t('Dialogue source'), spellcheck: 'false'});
+  function bindings(map: Shortcuts) {
+    return Prec.high(keymap.of(effects.flatMap(effect => {
+      const key = map[effect] ?? defaultShortcuts[effect];
+      return key ? [{key, run: (view: EditorView) => formatSelection(view, effect,
+        effect === 'color' || effect === 'speed' ? latest.current.choices[effect] : undefined)}] : [];
+    })));
+  }
+  const structureVersion = session?.structureVersion;
+  const hasEntry = Boolean(id && session?.document.getEntry(id));
+  useLayoutEffect(() => {
+    if (!parent.current || !session?.document.getEntry(id)) return;
+    let cache = histories.get(session);
+    if (!cache) {cache = new Map(); histories.set(session, cache);}
+    const document = session.projection(id).text;
+    const previous = cache.get(id.toLowerCase());
+    const options = {extensions: [...extensions,
+      languageAttributes.current.of(contentLabels()),
+      presentation.current.of(initial.current.mode === 'visual' ? visual.current! : [lineNumbers(), highlighting]),
+      shortcutKeys.current.of(bindings(initial.current.shortcuts)),
+      EditorView.updateListener.of(update => {
+        if (update.selectionSet || update.docChanged) latest.current.onSelection(update.selectionSet && !update.docChanged ? update.view : undefined);
+      }),
+    ]};
+    const state = previous?.doc === document
+      ? EditorState.fromJSON(previous, options, fields)
+      : EditorState.create({doc: document, ...options});
+    const view = new EditorView({
+      state, parent: parent.current,
+      dispatchTransactions(transactions, editor) {
+        for (const transaction of transactions) {
+          if (transaction.docChanged) {
+            const edits: TextEdit[] = [];
+            transaction.changes.iterChanges((from, to, _newFrom, _newTo, inserted) => {
+              edits.push({from, to, text: inserted.toString()});
+            });
+            try {
+              session.edit(id, edits, transaction.newDoc.toString());
+            } catch (error) {
+              latest.current.onError(error instanceof Error ? error.message : String(error));
+              break;
+            }
+          }
+          editor.update([transaction]);
+          if (transaction.docChanged) latest.current.onChange();
+        }
+      },
+    });
+    viewRef.current = view;
+    latest.current.onSelection();
+    return () => {
+      if (session.structureVersion === structureVersion) rememberEditor(session, id, view);
+      if (viewRef.current === view) viewRef.current = null;
+      view.destroy();
+    };
+  }, [session, id, viewRef, hasEntry, structureVersion]);
+
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (view) view.dispatch({effects: [
+      presentation.current.reconfigure(mode === 'visual' ? visual.current! : [lineNumbers(), highlighting]),
+      shortcutKeys.current.reconfigure(bindings(shortcuts)),
+    ]});
+  }, [mode, shortcuts, viewRef]);
+
+  useLayoutEffect(() => {
+    if (mode === 'visual' && headers) viewRef.current?.dispatch({effects: pageLayout.of({headers, active: activePage})});
+  }, [headers, activePage, mode, session, id, hasEntry, viewRef, structureVersion]);
+
+  useLayoutEffect(() => {
+    viewRef.current?.dispatch({effects: [languageAttributes.current.reconfigure(contentLabels()), refreshVisualLabels.of(null)]});
+  }, [uiLocale, viewRef]);
+
+  return <section className={'editor panel source-pane' + (mode === 'visual' ? ' visual-pane' : '') + (active ? ' active-pane' : '')}
+    aria-label={t('{name} editing area', {name: language || t('Dialogue')})} onFocusCapture={onActivate} onPointerDown={onActivate}>
+    <div className="panel-heading"><h2>{language.replace(/\.txt$/i, '') || t('Source')}</h2>{id && <code>{id}=</code>}</div>
+    <div className="editor-body">
+      <div className="codemirror" ref={parent} hidden={!hasEntry} />
+      {!hasEntry && <div className="empty"><strong>{t(id && session ? 'Missing translation' : 'No dialogue selected')}</strong>
+        {id && session ? <button className="button create-translation" onClick={onCreate}>{t('Create {id}', {id})}</button>
+          : <span>{t("Select an ID in the explorer to edit its source.")}</span>}</div>}
+    </div>
+    <footer className="editor-footer">
+      <span>{t(active ? 'Preview language' : 'Celeste Dialog')}{session?.dirty && ' · ' + t('Unsaved')}</span>
+      <span>{session?.document.encoding.toUpperCase() ?? '–'}{session?.document.hasBom && ' BOM'}</span>
+    </footer>
+  </section>;
+}

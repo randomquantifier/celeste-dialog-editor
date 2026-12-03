@@ -1,0 +1,103 @@
+name: Desktop packages
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+
+  package:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: mac-arm64, runner: macos-15, platform: mac, arch: arm64, extension: dmg}
+          - {name: mac-x64, runner: macos-15-intel, platform: mac, arch: x64, extension: dmg}
+          - {name: windows-x64, runner: windows-2025, platform: win, arch: x64, extension: exe}
+          - {name: linux-x64, runner: ubuntu-24.04, platform: linux, arch: x64, extension: AppImage}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Build macOS disk image
+        if: matrix.platform == 'mac'
+        run: npm run package -- --mac --${{ matrix.arch }}
+        env:
+          CSC_LINK: ${{ startsWith(github.ref, 'refs/tags/') && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/') && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ startsWith(github.ref, 'refs/tags/') && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/') && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ startsWith(github.ref, 'refs/tags/') && secrets.APPLE_TEAM_ID || '' }}
+      - name: Build Windows installer
+        if: matrix.platform == 'win'
+        run: npm run package -- --win --x64
+        env:
+          CSC_LINK: ${{ startsWith(github.ref, 'refs/tags/') && secrets.WINDOWS_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/') && secrets.WINDOWS_CSC_KEY_PASSWORD || '' }}
+      - name: Build Linux AppImage
+        if: matrix.platform == 'linux'
+        run: npm run package -- --linux --x64
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: desktop-${{ matrix.name }}
+          path: release/*-${{ matrix.arch }}.${{ matrix.extension }}
+          if-no-files-found: error
+          compression-level: 0
+
+  draft-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          pattern: desktop-*
+          path: release-assets
+          merge-multiple: true
+      - name: Prepare draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          test "$TAG" = "v$version"
+          test -f "docs/releases/$version.md"
+          mapfile -t files < <(find release-assets -maxdepth 1 -type f | sort)
+          test "${#files[@]}" -eq 4
+          gh release create "$TAG" --verify-tag --draft --title "Celeste Dialogue Editor $TAG" \
+            --notes-file "docs/releases/$version.md" "${files[@]}"

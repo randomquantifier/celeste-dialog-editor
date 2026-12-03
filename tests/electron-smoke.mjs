@@ -1,0 +1,909 @@
+import assert from 'node:assert/strict';
+import {execFile, spawn} from 'node:child_process';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {once} from 'node:events';
+import {createRequire} from 'node:module';
+import {promisify} from 'node:util';
+import {tmpdir} from 'node:os';
+import {join, resolve} from 'node:path';
+import {builtinThemes} from '../src/theme.ts';
+import {setTimeout as wait} from 'node:timers/promises';
+
+const content = process.env.CELESTE_CONTENT_DIR;
+if (!content) throw new Error('Set CELESTE_CONTENT_DIR to the installed game Content folder.');
+const packaged = process.env.CELESTE_EDITOR_EXECUTABLE;
+const electron = packaged ? resolve(packaged) : createRequire(import.meta.url)('electron');
+const root = await mkdtemp(join(tmpdir(), 'celeste-editor-smoke-'));
+const profile = join(root, 'profile');
+const mod = join(root, 'Example Mod');
+const sourceFile = join(mod, 'Dialog', 'English.txt');
+const frenchPath = join(mod, 'Dialog', 'French.txt');
+const frenchSource = '# untouched French\r\nFR_ONLY=Autre\r\nMOD_FIRST=Bonjour{trigger 2}\r\n' +
+  'RENAME_ME=Avant\r\nRENAME_REF={+RENAME_ME}\r\n';
+const spanishPath = join(mod, 'Dialog', 'Spanish.txt');
+const spanishSource = 'RENAME_ME=Antes\r\nRENAME_REF={+RENAME_ME}\r\n';
+const source = '\uFEFF# untouched\r\nMOD_FIRST=[MADELINE left normal]{+SHARED}{n}Tail{.50}{>> 2}swift{>>}{break}Second page{trigger 1}\r\n' +
+  'MOD_SECOND=Unrelated {~}dialogue{/~}\nSHARED=Hello there\r\n' +
+  'VISUAL_RUNS={big}Alpha bravo charlie{/big} {#red}{>> 2}{*}{!}{~}{big}X{/big}{/~}{/!}{/*}{>>}{#}{n}Next {+SHARED}{.25}' +
+  '{break}[MADELINE left normal]Second{n}{~}' + 'long wrapped dialogue '.repeat(7).trimEnd() + '{/~}\r\n' +
+  'RENAME_ME=Before\r\n# retain comment {+RENAME_ME}\nRENAME_REF={+ RENAME_ME}\r\n';
+const retiredTheme = {...builtinThemes[0].theme, name: 'Retired custom theme'};
+const retiredAppearance = {selected: 'custom-00000000-0000-0000-0000-000000000001',
+  presets: [{id: 'custom-00000000-0000-0000-0000-000000000001', theme: retiredTheme}]};
+const portraitFolder = join(mod, 'Graphics', 'Atlases', 'Portraits', 'probe');
+await Promise.all([mkdir(profile), mkdir(join(mod, 'Dialog'), {recursive: true}), mkdir(portraitFolder, {recursive: true})]);
+await Promise.all([
+  writeFile(join(profile, 'editor-preferences.json'), JSON.stringify({recent: [{content: resolve(content), mod}], context: {}, appearance: retiredAppearance})),
+  writeFile(sourceFile, source),
+  writeFile(join(mod, 'everest.yaml'), '- Name: SmokeMod\n  Dependencies: [{Name: MissingSmokeGameplayHelper, Version: 1.0}]'),
+  writeFile(frenchPath, frenchSource),
+  writeFile(spanishPath, spanishSource),
+  writeFile(join(mod, 'Graphics', 'Portraits.xml'),
+    '<Sprites><portrait_probe path="probe/"><Center/><Loop id="idle_normal" path="normal" delay="0.1" frames="0"/></portrait_probe></Sprites>'),
+  writeFile(join(portraitFolder, 'normal00.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAKAAAACgCAYAAACLz2ctAAABsUlEQVR4nO3SIQEAIBDAwE9BKvr3IAHEmODE+YnNWftCZeoA/mZAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYk9QBMmxWZ79VoOAAAAABJRU5ErkJggg==', 'base64')),
+]);
+
+let processHandle;
+let socket;
+const uncaught = [];
+
+async function eventually(check, error) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const result = await check();
+    if (result) return result;
+    await wait(75);
+  }
+  throw new Error(typeof error === 'function' ? await error() : error);
+}
+
+async function launch(expected = 'MOD_FIRST') {
+  let log = '';
+  processHandle = spawn(electron, ['--remote-debugging-port=0', '--user-data-dir=' + profile, ...(packaged ? [] : [process.cwd()])],
+    {stdio: ['ignore', 'ignore', 'pipe'],
+      env: packaged && process.platform === 'darwin' ? {...process.env, PATH: '/usr/bin:/bin:/usr/sbin:/sbin'} : process.env});
+  processHandle.stderr.setEncoding('utf8').on('data', text => { log += text; });
+  const address = await eventually(() => log.match(/DevTools listening on ws:\/\/([^/]+)\//)?.[1], () => log);
+  const target = await eventually(async () => {
+    const list = await fetch('http://' + address + '/json/list').then(response => response.json()).catch(() => []);
+    return list.find(item => item.type === 'page' && item.url.endsWith('/index.html'));
+  }, () => log);
+  socket = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    socket.addEventListener('open', resolve, {once: true});
+    socket.addEventListener('error', reject, {once: true});
+  });
+  const requests = new Map();
+  let id = 0;
+  socket.addEventListener('message', ({data}) => {
+    const message = JSON.parse(data);
+    if (message.method === 'Runtime.exceptionThrown') uncaught.push(message.params.exceptionDetails);
+    if (!message.id) return;
+    const request = requests.get(message.id);
+    requests.delete(message.id);
+    if (message.error) request.reject(new Error(request.operation + ': ' + JSON.stringify(message.error)));
+    else request.resolve(message.result);
+  });
+  socket.addEventListener('close', () => {
+    for (const request of requests.values()) request.reject(new Error('DevTools connection closed.'));
+    requests.clear();
+  });
+  const call = (method, params = {}) => new Promise((resolve, reject) => {
+    requests.set(++id, {resolve, reject, operation: params.expression ?? method});
+    socket.send(JSON.stringify({id, method, params}));
+  });
+  await call('Runtime.enable');
+  const evaluate = async expression => {
+    const result = await call('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+    if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+    return result.result.value;
+  };
+  const until = expression => eventually(() => evaluate(expression), async () =>
+    'Timed out at ' + expression + '\n' + await evaluate('document.body.innerText.slice(0, 2200)') + '\n' + JSON.stringify(uncaught));
+  await until(expected ? "document.querySelector('.entry.selected')?.innerText === " + JSON.stringify(expected)
+    : "Boolean(document.querySelector('.entry.selected'))");
+  if (expected) await until("!document.querySelector('canvas').hidden");
+  return {call, evaluate, until};
+}
+
+async function stop() {
+  socket?.close();
+  if (processHandle && processHandle.exitCode === null && !processHandle.signalCode) {
+    const exit = once(processHandle, 'exit');
+    processHandle.kill('SIGKILL');
+    await exit;
+  }
+}
+
+try {
+  const {call, evaluate, until} = await launch();
+  assert.deepEqual(JSON.parse(await readFile(join(profile, 'retired-appearance.json'), 'utf8')), retiredAppearance);
+  assert.equal(await evaluate("document.querySelector('.preview').textContent.includes('MissingSmokeGameplayHelper')"), false);
+  await evaluate("document.querySelector('.file-menu summary').click()");
+  await evaluate("Array.from(document.querySelectorAll('.file-dropdown button')).find(b=>b.firstElementChild.textContent === 'Settings').click()");
+  await until("Boolean(document.querySelector('.settings[open]'))");
+  await evaluate("Array.from(document.querySelectorAll('.settings summary')).find(item=>item.textContent.includes('Project dependency warnings')).click()");
+  await until("document.querySelector('.settings[open]').innerText.includes('Missing dependency MissingSmokeGameplayHelper')");
+  await evaluate(`document.querySelector('button[aria-label="Close settings"]').click()`);
+  await evaluate("document.querySelector('button[title=Next]').click()");
+  await until("document.querySelector('.panel-meta').innerText.includes('2 / 2') && Boolean(document.querySelector('button[title=Pause]'))");
+  await until("Boolean(document.querySelector('button[title=Play]'))");
+  await evaluate("document.querySelector('button[title=Previous]').click()");
+  await until("document.querySelector('.panel-meta').innerText.includes('1 / 2') && Boolean(document.querySelector('button[title=Pause]'))");
+  await evaluate("document.querySelector('.static-control input').click()");
+  await until("document.querySelector('.static-control input').checked && Boolean(document.querySelector('button[title=Play]'))");
+  await evaluate("document.querySelector('button[title=Next]').click()");
+  await until("document.querySelector('.panel-meta').innerText.includes('2 / 2')");
+  assert.ok(await evaluate("Boolean(document.querySelector('button[title=Play]'))"));
+  await evaluate("document.querySelector('button[title=Previous]').click()");
+  await evaluate("document.querySelector('.static-control input').click()");
+  await until("document.querySelector('.panel-meta').innerText.includes('1 / 2') && Boolean(document.querySelector('button[title=Play]'))");
+  const counts = await evaluate(`(() => {
+    const canvas = document.querySelector('canvas');
+    const ctx = canvas.getContext('2d');
+    const pixels = ctx.getImageData(442, 115, 1000, 155);
+    const face = ctx.getImageData(95, 100, 210, 204).data;
+    let ink = 0, red = 0, point;
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      const p = pixels.data;
+      if (p[i] > 190 && Math.abs(p[i] - p[i+1]) <= 2 && Math.abs(p[i] - p[i+2]) <= 2) {
+        ink++;
+        if (!point && p[i + 16] > 190 && p[i + 4*pixels.width*4] > 190) {
+          point = [444 + (i/4) % pixels.width, 117 + Math.floor(i/4/pixels.width)];
+        }
+      }
+    }
+    for (let i = 0; i < face.length; i += 4) {
+      if (face[i] > 120 && face[i] > face[i+1] * 1.5 && face[i] > face[i+2] * 1.3) red++;
+    }
+    const r = canvas.getBoundingClientRect();
+    return {ink, red, rect: r.toJSON(), point: point && [r.left + point[0]*r.width/canvas.width, r.top + point[1]*r.height/canvas.height]};
+  })()`);
+  assert.ok(counts.ink > 100 && counts.red > 500, JSON.stringify(counts));
+  assert.ok(counts.point, JSON.stringify(counts));
+  if (process.env.CELESTE_EDITOR_SCREENSHOT) {
+    const screenshot = await call('Page.captureScreenshot', {format: 'png'});
+    await writeFile(process.env.CELESTE_EDITOR_SCREENSHOT, Buffer.from(screenshot.data, 'base64'));
+  }
+  const [x, y] = counts.point;
+  assert.equal(await evaluate(`document.elementFromPoint(${x},${y})?.tagName`), 'CANVAS');
+  await call('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', clickCount: 1});
+  await call('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', clickCount: 1});
+  await until("getSelection().toString() === '{+SHARED}'");
+  await call('Input.insertText', {text: 'Updated'});
+  await until("document.querySelector('.cm-content').innerText.includes('Updated')");
+  await until("!document.querySelector('canvas').hidden");
+  await evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.innerText.includes('From cursor')).click()");
+  await until("!document.querySelector('.static-control input').checked");
+  await evaluate("document.querySelector('.entry:nth-child(2)').click()");
+  await until("document.querySelector('.cm-content').innerText.includes('Unrelated')");
+  await evaluate("document.querySelector('.entry:nth-child(1)').click()");
+  await until("document.querySelector('.cm-content').innerText.includes('Updated')");
+  await until("document.querySelector('.statusbar').textContent.includes('1 unsaved file')");
+  await until("!document.querySelector('canvas').hidden");
+  async function choose(name, value) {
+    await evaluate(`(() => {const input = document.querySelector('[aria-label="${name}"]');
+      input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  }
+  const button = name => evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.getAttribute('aria-label') === ${JSON.stringify(name)} || b.innerText.trim() === ${JSON.stringify(name)})?.click()`);
+  async function selectText(pane, word) {
+    await evaluate(`(() => {
+      const editor = document.querySelectorAll('.source-pane')[${pane}].querySelector('.cm-content');
+      editor.focus();
+      const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        const at = node.textContent.indexOf(${JSON.stringify(word)});
+        if (at !== -1) {
+          getSelection().setBaseAndExtent(node, at, node, at + ${word.length});
+          return true;
+        }
+      }
+      throw new Error('Selection text unavailable: ' + editor.innerText);
+    })()`);
+    await wait(100);
+  }
+  await selectText(0, 'Updated');
+  await button('Wave');
+  await until("document.querySelector('.cm-content').innerText.includes('{~}Updated{/~}')");
+  const modKey = process.platform === 'darwin' ? 4 : 2;
+  await call('Input.dispatchKeyEvent', {type:'keyDown',key:'z',code:'KeyZ',modifiers:modKey,windowsVirtualKeyCode:90});
+  await call('Input.dispatchKeyEvent', {type:'keyUp',key:'z',code:'KeyZ',modifiers:modKey,windowsVirtualKeyCode:90});
+  await until("!document.querySelector('.cm-content').innerText.includes('{~}')");
+  await selectText(0, 'Updated');
+  await button('Wave');
+  await button('Visual');
+  await until("document.querySelector('.visual-wave')?.innerText === 'Updated'");
+  await until("document.querySelector('.command-widget')?.innerText.includes('MADELINE')");
+  await selectText(0, 'Updated');
+  await button('Wave');
+  await until("!document.querySelector('.visual-wave')");
+  await button('Source');
+  await until("document.querySelector('.cm-content').innerText.includes('Updated') && !document.querySelector('.cm-content').innerText.includes('{~}')");
+
+
+  async function at(selector) {
+    return evaluate(`(() => {const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+      return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
+  }
+  async function pointer(selector, count = 1) {
+    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+    const point = await at(selector);
+    await call('Input.dispatchMouseEvent', {type:'mousePressed',...point,button:'left',clickCount:count});
+    await call('Input.dispatchMouseEvent', {type:'mouseReleased',...point,button:'left',clickCount:count});
+  }
+  async function key(key, code, modifiers = 0, windowsVirtualKeyCode) {
+    await call('Input.dispatchKeyEvent', {type:'keyDown',key,code,modifiers,windowsVirtualKeyCode});
+    await call('Input.dispatchKeyEvent', {type:'keyUp',key,code,modifiers,windowsVirtualKeyCode});
+  }
+  const speedLabel = () => evaluate("document.querySelector('.speed-multiplier').textContent");
+  const toolbarGeometry = () => evaluate(`(() => {
+    const rows = [...document.querySelectorAll('.format-toolbar .toolbar-row')];
+    const toolbar = document.querySelector('.format-toolbar').getBoundingClientRect();
+    return {height: toolbar.height, rows: rows.map(row => row.getBoundingClientRect().height),
+      speedWidth: document.querySelector('.text-speed-tool').getBoundingClientRect().width};
+  })()`);
+  async function textPoint(word, offset, pane = 0) {
+    return evaluate(`(() => {
+      const content = document.querySelectorAll('.cm-content')[${pane}];
+      const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node.parentElement.closest('[contenteditable=false]')) continue;
+        const at = node.textContent.indexOf(${JSON.stringify(word)});
+        if (at < 0) continue;
+        const range = document.createRange();
+        const index = at + ${offset};
+        range.setStart(node, index);
+        range.setEnd(node, index);
+        const rect = range.getBoundingClientRect();
+        return {x: rect.left, y: rect.top + rect.height / 2};
+      }
+      throw new Error('Text position unavailable: ' + content.innerText);
+    })()`);
+  }
+  async function clickPoint(point, clickCount = 1, modifiers = 0) {
+    await call('Input.dispatchMouseEvent', {type:'mousePressed', ...point, button:'left', clickCount, modifiers});
+    await call('Input.dispatchMouseEvent', {type:'mouseReleased', ...point, button:'left', clickCount, modifiers});
+  }
+  async function dragText(from, to) {
+    await call('Input.dispatchMouseEvent', {type:'mousePressed', ...from, button:'left', clickCount:1});
+    await call('Input.dispatchMouseEvent', {type:'mouseMoved', ...to, button:'left', buttons:1});
+    await call('Input.dispatchMouseEvent', {type:'mouseReleased', ...to, button:'left', clickCount:1});
+  }
+  async function editorState(pane = 0) {
+    // Read the editor state in the renderer to assert raw offsets across hidden syntax.
+    return evaluate(`(() => {
+      const state = document.querySelectorAll('.cm-content')[${pane}].cmTile.root.view.state;
+      const {anchor, head, from, to} = state.selection.main;
+      return {anchor, head, selected: state.sliceDoc(from, to), source: state.doc.toString()};
+    })()`);
+  }
+  await selectText(0, 'Updated');
+  await key('b','KeyB',modKey,66);
+  await until("document.querySelector('.cm-content').innerText.includes('{!}Updated{/!}')");
+  await key('z','KeyZ',modKey,90);
+  await until("!document.querySelector('.cm-content').innerText.includes('{!}')");
+  await selectText(0, 'Updated');
+  await key('i','KeyI',modKey,73);
+  await until("document.querySelector('.cm-content').innerText.includes('{~}Updated{/~}')");
+  await key('z','KeyZ',modKey,90);
+  await button('Visual');
+  await until("document.querySelectorAll('.visual-page-header').length === 2");
+  assert.equal(await evaluate("document.querySelectorAll('.cm-lineNumbers').length"), 0);
+  await pointer('.visual-page-header[data-page="2"]');
+  await until(`document.querySelector('.visual-page-header[data-page="2"]')?.getAttribute('aria-current') === 'true'`);
+  await pointer('.visual-page-header[data-page="1"]');
+  await until(`document.querySelector('.visual-page-header[data-page="1"]')?.getAttribute('aria-current') === 'true'`);
+  await selectText(0, 'Second page');
+  await until(`document.querySelector('.visual-page-header[data-page="2"]')?.getAttribute('aria-current') === 'true'`);
+  const secondPage = await textPoint('Second page', 3);
+  await clickPoint(secondPage);
+  assert.equal((await editorState()).head, (await editorState()).source.indexOf('Second page') + 3);
+  await clickPoint(secondPage, 2);
+  assert.equal((await editorState()).selected, 'Second');
+  await clickPoint(await textPoint('Second page', 2));
+  await clickPoint(await textPoint('Second page', 6), 1, 8);
+  assert.equal((await editorState()).selected, 'cond');
+  await call('Input.insertText', {text:'–'});
+  assert.match((await editorState()).source, /Se– page/);
+  await key('z','KeyZ',modKey,90);
+  await until("document.querySelector('.cm-content').innerText.includes('Second page')");
+
+  await until("document.querySelector('.visual-page-header[data-page=\"2\"]')?.getAttribute('aria-current') === 'true'");
+  const beforeHover = await editorState();
+  const swiftPoint = await textPoint('swift', 2);
+  const geometry = await toolbarGeometry();
+  assert.equal(geometry.rows.length, 2);
+  assert.equal(await speedLabel(), '1×');
+  assert.equal(await evaluate("document.querySelectorAll('.attribute-bar:not(.active)').length"), 0);
+  await call('Input.dispatchMouseEvent', {type:'mouseMoved', ...swiftPoint, button:'none'});
+  await until("document.querySelector('.attribute-hover')?.textContent === 'Text speed'");
+  assert.equal(await evaluate("document.querySelector('.visual-run-hover')?.textContent"), 'swift');
+  assert.deepEqual(await editorState(), beforeHover);
+  assert.deepEqual(await textPoint('swift', 2), swiftPoint);
+  assert.equal(await evaluate("document.querySelector('.visual-page-header[aria-current]')?.dataset.page"), '2');
+  const waitPoint = await at('button[aria-label="Select or move .50 s"]');
+  await call('Input.dispatchMouseEvent', {type:'mouseMoved', ...waitPoint, button:'none'});
+  await until("!document.querySelector('.attribute-hover') && !document.querySelector('.visual-run-hover')");
+  await call('Input.dispatchMouseEvent', {type:'mouseMoved', ...swiftPoint, button:'none'});
+  await until("Boolean(document.querySelector('.attribute-hover'))");
+  await call('Input.dispatchMouseEvent', {type:'mouseMoved', ...await at('.panel-heading'), button:'none'});
+  await until("!document.querySelector('.attribute-hover') && !document.querySelector('.visual-run-hover')");
+  assert.deepEqual(await editorState(), beforeHover);
+  await dragText(await textPoint('swift', 1), await textPoint('Second page', 3));
+  assert.equal((await editorState()).selected, 'wift{>>}{break}Sec');
+  await clickPoint(await textPoint('swift', 2));
+  await until("document.querySelector('.attribute-speed input')?.defaultValue === '2'");
+  assert.equal(await speedLabel(), '2×');
+  assert.deepEqual(await toolbarGeometry(), geometry);
+  assert.equal(await evaluate("document.querySelector('.attribute-speed svg path').getAttribute('d')"),
+    await evaluate("document.querySelector('.text-speed-tool svg path').getAttribute('d')"));
+  await pointer('.attribute-speed input');
+  await call('Input.dispatchKeyEvent', {type:'keyDown',key:'a',code:'KeyA',modifiers:modKey,commands:['selectAll']});
+  await call('Input.dispatchKeyEvent', {type:'keyUp',key:'a',code:'KeyA',modifiers:modKey});
+  await call('Input.insertText', {text:'1.5'});
+  await key('Enter','Enter',0,13);
+  await until("document.querySelector('.attribute-speed input')?.defaultValue === '1.5'");
+  assert.equal(await speedLabel(), '1.5×');
+  assert.deepEqual(await toolbarGeometry(), geometry);
+  await pointer('button[aria-label="Remove Text speed"]');
+  await until("!document.querySelector('.visual-speed')");
+  assert.equal(await speedLabel(), '1×');
+  assert.deepEqual(await toolbarGeometry(), geometry);
+  await key('z','KeyZ',modKey,90);
+  await until("document.querySelector('.attribute-speed input')?.defaultValue === '1.5'");
+  await key('z','KeyZ',modKey,90);
+  await until("document.querySelector('.attribute-speed input')?.defaultValue === '2'");
+
+  const commandIcons = await evaluate(`[...document.querySelectorAll('[aria-label="Dialogue commands"] button')].map(button => {
+    const icon = button.querySelector('svg');
+    const box = icon.getBoundingClientRect();
+    return {label:button.textContent.trim(), size:[box.width,box.height], stroke:icon.getAttribute('stroke'),
+      strokeWidth:icon.getAttribute('stroke-width'), path:icon.querySelector('path').getAttribute('d')};
+  })`);
+  assert.deepEqual(commandIcons.map(icon => icon.label), ['Portrait', 'Wait', 'Reference', 'Line break', 'Page break', 'Space']);
+  assert.equal(new Set(commandIcons.map(icon => icon.path)).size, 6);
+  for (const icon of commandIcons) {
+    assert.deepEqual(icon.size, [16, 16]);
+    assert.equal(icon.stroke, 'currentColor');
+    assert.equal(icon.strokeWidth, '1.75');
+  }
+  const commandIconPath = selector => evaluate(`document.querySelector(${JSON.stringify(selector + ' .command-icon path')})?.getAttribute('d')`);
+  const lineGrip = 'button[aria-label="Select or move Line break"]';
+  assert.equal(await commandIconPath(lineGrip), commandIcons[3].path);
+  assert.equal(await commandIconPath('button[aria-label="Select or move Page break"]'), commandIcons[4].path);
+  assert.ok((await textPoint('Tail', 1)).y > (await textPoint('Updated', 1)).y);
+  await pointer(lineGrip);
+  assert.equal((await editorState()).selected, '{n}');
+  await key('Backspace','Backspace',0,8);
+  await until("!document.querySelector('.visual-line-split')");
+  await key('z','KeyZ',modKey,90);
+  await until("Boolean(document.querySelector('.visual-line-split'))");
+
+  await until(`(() => {
+    const cards = [...document.querySelectorAll('.visual-page-card')].map(card => card.getBoundingClientRect());
+    const insert = document.querySelector('.visual-page-insert')?.getBoundingClientRect();
+    return cards.length === 2 && insert && insert.top + insert.height / 2 > cards[0].bottom &&
+      insert.top + insert.height / 2 < cards[1].top;
+  })()`);
+  const cards = await evaluate(`[...document.querySelectorAll('.visual-page-card')].map(card => card.getBoundingClientRect().toJSON())`);
+  assert.ok(Math.abs(cards[1].top - cards[0].bottom - 14) < 1);
+  const scroller = await evaluate("document.querySelector('.cm-scroller').getBoundingClientRect().toJSON()");
+  assert.ok(cards.every(card => card.left >= scroller.left + 12 && card.right <= scroller.right - 12));
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.visual-page-insert')).opacity"), '0');
+  const gap = await at('.visual-page-gap');
+  await call('Input.dispatchMouseEvent', {type:'mouseMoved', x:gap.x - 32, y:gap.y, button:'none'});
+  await until("getComputedStyle(document.querySelector('.visual-page-insert')).opacity === '1'");
+  await pointer('.visual-page-insert');
+  await until("document.querySelectorAll('.visual-page-header').length === 3");
+  assert.match((await editorState()).source, /\{break\}\{break\}/);
+  await key('z','KeyZ',modKey,90);
+  await until("document.querySelectorAll('.visual-page-header').length === 2");
+
+  const waitGrip = 'button[aria-label="Select or move .50 s"]';
+  await pointer(waitGrip);
+  const copied = await evaluate(`(() => {
+    const clipboardData = new DataTransfer();
+    document.querySelector('.cm-content').dispatchEvent(new ClipboardEvent('copy',{clipboardData,bubbles:true,cancelable:true}));
+    return clipboardData.getData('text/plain');
+  })()`);
+  assert.equal(copied, '{.50}');
+  await key('Backspace','Backspace',0,8);
+  await until(`!document.querySelector('button[aria-label="Select or move .50 s"]')`);
+  await key('z','KeyZ',modKey,90);
+  await until(`Boolean(document.querySelector('button[aria-label="Select or move .50 s"]'))`);
+  assert.equal(await commandIconPath('button[aria-label="Select or move .50 s"]'), commandIcons[1].path);
+  await pointer('button[aria-label="Edit .50 s"]');
+  await until("document.querySelector('.widget-popover input')?.value === '.50'");
+  assert.equal(await commandIconPath('.widget-popover h3'), commandIcons[1].path);
+  await evaluate("Array.from(document.querySelectorAll('.widget-options button')).find(b=>b.textContent==='1s').click()");
+  await pointer('.widget-actions button[type=submit]');
+  await until(`Boolean(document.querySelector('button[aria-label="Select or move 1 s"]'))`);
+  await key('z','KeyZ',modKey,90);
+
+  const from = await at(waitGrip);
+  const destination = () => evaluate(`(() => {
+    const view = document.querySelector('.cm-content');
+    const walker = document.createTreeWalker(view,NodeFilter.SHOW_TEXT);
+    while(walker.nextNode()){
+      const text=walker.currentNode, start=text.textContent.indexOf('Second page');
+      if(start===-1) continue;
+      const range = document.createRange();
+      range.setStart(text,start+3);range.setEnd(text,start+4);
+      const rect=range.getBoundingClientRect();return {x:rect.left+1,y:rect.top+rect.height/2};
+    }
+  })()`);
+  await call('Input.dispatchMouseEvent', {type:'mousePressed',...from,button:'left',clickCount:1});
+  await wait(100);
+  const to = await destination();
+  assert.ok(to && Math.abs(from.y - to.y) > 12, JSON.stringify({from,to}));
+  await call('Input.dispatchMouseEvent', {type:'mouseMoved',...to,button:'left',buttons:1});
+  await until("Boolean(document.querySelector('.command-drop-indicator:not([hidden])'))");
+  await call('Input.dispatchMouseEvent', {type:'mouseReleased',...to,button:'left',clickCount:1});
+  await button('Source');
+  const rawSource = () => evaluate("document.querySelector('.cm-content').innerText");
+  const moved = await rawSource();
+  assert.match(moved, /\{break\}[^{}]+\{\.50\}/);
+  assert.doesNotMatch(moved, /Tail\{\.50\}/);
+  await key('z','KeyZ',modKey,90);
+  await until("document.querySelector('.cm-content').innerText.includes('Tail{.50}')");
+  await key('z','KeyZ',modKey|8,90);
+  await until("!document.querySelector('.cm-content').innerText.includes('Tail{.50}')");
+  assert.equal(await rawSource(), moved);
+  await key('z','KeyZ',modKey,90);
+  await until("document.querySelector('.cm-content').innerText.includes('Tail{.50}')");
+  await evaluate("Array.from(document.querySelectorAll('.entry')).find(entry=>entry.textContent.includes('VISUAL_RUNS')).click()");
+  await button('Visual');
+  await until("document.querySelector('.visual-size')?.textContent.includes('Alpha')");
+  const fixture = (await editorState()).source;
+  await dragText(await textPoint('Alpha bravo charlie', 6), await textPoint('Alpha bravo charlie', 11));
+  assert.equal((await editorState()).selected, 'bravo');
+  await button('Wave');
+  await until("document.querySelector('.visual-size.visual-wave')?.textContent === 'bravo'");
+  await dragText(await textPoint('Alpha ', 2), await textPoint(' charlie', 4));
+  assert.equal((await editorState()).selected, 'pha {~}bravo{/~} cha');
+  await clickPoint(await textPoint('bravo', 2), 2);
+  assert.equal((await editorState()).selected, 'bravo');
+  await until("Boolean(document.querySelector('button[aria-label=\"Remove Wave\"]'))");
+  await pointer('button[aria-label="Remove Wave"]');
+  await until("document.querySelector('.visual-size')?.textContent === 'Alpha bravo charlie'");
+  assert.equal((await editorState()).source, fixture);
+  await key('z','KeyZ',modKey,90);
+  await until("document.querySelector('.visual-size.visual-wave')?.textContent === 'bravo'");
+  await key('z','KeyZ',modKey|8,90);
+  await until("document.querySelector('.visual-size')?.textContent === 'Alpha bravo charlie'");
+
+  await clickPoint(await textPoint('Alpha bravo charlie', 2));
+  await until("Boolean(document.querySelector('.attribute-add'))");
+  await evaluate(`(() => {const add = document.querySelector('.attribute-add');
+    add.value = 'wave'; add.dispatchEvent(new Event('change', {bubbles:true}));})()`);
+  await until("document.querySelector('.visual-size.visual-wave')?.textContent === 'Alpha bravo charlie'");
+  await key('z','KeyZ',modKey,90);
+  await until("document.querySelector('.visual-size')?.textContent === 'Alpha bravo charlie'");
+  const xPoint = await textPoint('X', 0);
+  await clickPoint({...xPoint, x: xPoint.x + 3});
+  await until("document.querySelectorAll('.attribute-bar.active .attribute-chip').length === 6");
+  for (const [label, effect, syntax] of [['Wave', 'wave', '{~}'], ['Shake', 'shake', '{*}'], ['Impact', 'impact', '{!}']]) {
+    const toolbar = '.format-toolbar button[aria-label="' + label + '"]';
+    const attribute = '.attribute-bar.active .attribute-' + effect + ' .syntax-icon';
+    const target = await at(toolbar);
+    const style = selector => evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).animationName`);
+    for (const selector of [toolbar + ' .syntax-icon', attribute]) {
+      assert.equal(await evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent.trim()`), syntax);
+    }
+    await call('Emulation.setEmulatedMedia', {features: [{name:'prefers-reduced-motion',value:'no-preference'}]});
+    await call('Input.dispatchMouseEvent', {type:'mouseMoved', ...target, button:'none'});
+    await until(`getComputedStyle(document.querySelector('${toolbar} .syntax-symbol')).animationName === 'syntax-${effect}'`);
+    assert.equal(await style(toolbar + ' .syntax-brace'), 'none');
+    assert.equal(await style(attribute + ' .syntax-symbol'), 'none');
+    assert.deepEqual(await at(toolbar), target);
+    await call('Emulation.setEmulatedMedia', {features: [{name:'prefers-reduced-motion',value:'reduce'}]});
+    assert.equal(await style(toolbar + ' .syntax-symbol'), 'none');
+  }
+  await call('Emulation.setEmulatedMedia', {features:[]});
+  const ink = await textPoint('X', 0);
+  const bar = await evaluate("document.querySelector('.attribute-bar.active').getBoundingClientRect().toJSON()");
+  assert.ok(bar.bottom < ink.y);
+  await pointer('button[aria-label="Remove Wave"]');
+  await until("document.querySelectorAll('.attribute-bar.active .attribute-chip').length === 5");
+  assert.ok(await evaluate("Boolean(document.querySelector('.visual-size.visual-shake.visual-impact.visual-speed.visual-color'))"));
+  await key('z','KeyZ',modKey,90);
+  await until("document.querySelectorAll('.attribute-bar.active .attribute-chip').length === 6");
+  await evaluate(`(() => {const color = document.querySelector('.attribute-color input');
+    color.value = '#0000ff'; color.dispatchEvent(new Event('change', {bubbles:true}));})()`);
+  await until("document.querySelector('.attribute-color input')?.defaultValue === '#0000ff'");
+  assert.match((await editorState()).source, /\{# 0000ff\}/);
+  await key('z','KeyZ',modKey,90);
+  await until("document.querySelector('.attribute-color input')?.defaultValue === '#ff0000'");
+
+  await clickPoint(await textPoint('Next ', 5));
+  const beforeArrow = await editorState();
+  await key('ArrowRight','ArrowRight',0,39);
+  const afterArrow = await editorState();
+  assert.equal(afterArrow.head - beforeArrow.head, '{+SHARED}'.length);
+  assert.equal(afterArrow.source, fixture);
+  await button('Source');
+  await evaluate("document.querySelector('.entry:first-child').click()");
+  await until("document.querySelector('.entry.selected .entry-name').innerText === 'MOD_FIRST'");
+
+  await choose('Dialogue language', 'French.txt');
+  await until("document.querySelector('.source-pane .panel-heading h2').innerText === 'French'");
+  assert.equal(await evaluate("document.querySelector('.entry.selected .entry-name').innerText"), 'MOD_FIRST');
+  await choose('Dialogue language', 'English.txt');
+  await until("document.querySelector('.source-pane .panel-heading h2').innerText === 'English'");
+  await evaluate("document.querySelectorAll('.entry')[1].click()");
+  await choose('Dialogue language', 'French.txt');
+  await until("document.querySelector('.entry.selected .entry-name')?.innerText === 'FR_ONLY'");
+  await choose('Dialogue language', 'English.txt');
+  await until("document.querySelector('.entry.selected .entry-name')?.innerText === 'MOD_FIRST'");
+  await choose('Second language', 'French.txt');
+  await until("document.querySelectorAll('.source-pane').length === 2");
+  await until("document.querySelector('.diagnostics')?.textContent.includes('Gameplay triggers differ')");
+  await until("document.querySelector('.panel-meta').innerText.startsWith('French')");
+  await selectText(1, 'Bonjour');
+  await button('Visual');
+  await selectText(1, 'Bonjour');
+  await call('Input.imeSetComposition', {text:'zhong', selectionStart:5, selectionEnd:5});
+  await call('Input.insertText', {text:'中文'});
+  await until("document.querySelectorAll('.cm-content')[1].innerText.includes('中文')");
+
+  await evaluate("Array.from(document.querySelectorAll('.entry')).find(entry=>entry.textContent.includes('VISUAL_RUNS')).click()");
+  await until("Boolean(document.querySelector('.create-translation')) && Boolean(document.querySelector('.visual-size'))");
+  await clickPoint(await textPoint('Alpha bravo charlie', 2));
+  await until("document.querySelectorAll('.visual-page-header').length >= 2");
+  await evaluate("document.querySelector('.split-x').focus()");
+  for (let i = 0; i < 11; i++) await key('ArrowRight','ArrowRight',0,39);
+  assert.ok(await evaluate("document.querySelector('.cm-scroller').clientWidth < 275"));
+  await dragText(await textPoint('Alpha bravo charlie', 6), await textPoint('Alpha bravo charlie', 11));
+  assert.equal((await editorState()).selected, 'bravo');
+  await choose('Add attribute', 'wave');
+  await until("document.querySelector('.visual-size.visual-wave')?.textContent === 'bravo'");
+  assert.match((await editorState()).source, /Alpha \{~\}bravo\{\/~\} charlie/);
+  const longRun = ".visual-wave:not(.visual-size)";
+  await evaluate(`document.querySelector(${JSON.stringify(longRun)}).scrollIntoView({block:'center'})`);
+  await until(`document.querySelector(${JSON.stringify(longRun)}).getClientRects().length > 2`);
+  const wrapped = await textPoint('long wrapped', 2);
+  await clickPoint(wrapped);
+  const wrappedSource = await editorState();
+  assert.equal(wrappedSource.source.slice(wrappedSource.head - 2, wrappedSource.head + 2), 'long');
+  await call('Input.imeSetComposition', {text:'han', selectionStart:3, selectionEnd:3});
+  await call('Input.insertText', {text:'汉'});
+  assert.match((await editorState()).source, /lo汉ng wrapped/);
+  await key('z','KeyZ',modKey,90);
+  assert.equal((await editorState()).source, wrappedSource.source);
+
+  await pointer('.split-x', 2);
+  await evaluate("document.querySelector('.entry:first-child').click()");
+  await until("document.querySelectorAll('.cm-content')[1]?.innerText.includes('中文')");
+  await button('Source');
+  await selectText(0, '[MADELINE left normal]');
+  await button('Portrait');
+  await until(`document.querySelector('.portrait-thumbnail img[alt="madeline normal"]')?.naturalWidth > 0`);
+  assert.equal(await commandIconPath('.command-picker h2'), commandIcons[0].path);
+  await evaluate(`(() => {const character = document.querySelector('.portrait-picker select');
+    character.value = 'probe'; character.dispatchEvent(new Event('change', {bubbles:true}));})()`);
+  await until(`document.querySelector('.portrait-thumbnail img[alt="probe normal"]')?.naturalWidth > 0`);
+  await evaluate(`(() => {
+    const character = document.querySelector('.portrait-picker select');
+    character.value = 'madeline'; character.dispatchEvent(new Event('change', {bubbles:true}));})()`);
+  await until(`document.querySelector('.portrait-thumbnail img[alt="madeline normal"]')?.naturalWidth > 0`);
+  await evaluate(`(() => {const selects = document.querySelectorAll('.portrait-picker select');
+    selects[2].value='right'; selects[2].dispatchEvent(new Event('change', {bubbles:true}));})()`);
+  await button('Insert');
+  await until("document.querySelectorAll('.cm-content')[0].innerText.includes('[MADELINE right normal]')");
+  await until("document.querySelector('.statusbar').textContent.includes('2 unsaved files')");
+
+  await evaluate("Array.from(document.querySelectorAll('.entry')).find(entry=>entry.textContent.includes('MOD_SECOND')).click()");
+  await until("document.querySelector('.create-translation')?.innerText.includes('MOD_SECOND')");
+  await evaluate("document.querySelector('.create-translation').click()");
+  await until("document.querySelectorAll('.cm-content').length === 2");
+  await evaluate("document.querySelector('.entry:first-child').click()");
+  await until("document.querySelectorAll('.cm-content')[1].innerText.includes('中文')");
+  await evaluate("document.querySelector('.file-menu summary').click()");
+  await evaluate("Array.from(document.querySelectorAll('.file-dropdown button')).find(b=>b.firstElementChild.textContent === 'Save All').click()");
+  await until("document.querySelector('.statusbar').textContent.includes('No unsaved changes')");
+  const editedEnglish = source.replace('{+SHARED}', 'Updated').replace('[MADELINE left normal]', '[MADELINE right normal]')
+    .replace('Alpha bravo charlie', 'Alpha {~}bravo{/~} charlie');
+  const editedFrench = frenchSource.replace('Bonjour', '中文') + 'MOD_SECOND=\r\n';
+  assert.equal(await readFile(sourceFile, 'utf8'), editedEnglish);
+  assert.equal(await readFile(frenchPath, 'utf8'), editedFrench);
+  if (process.env.CELESTE_EDITOR_SCREENSHOT) {
+    const screenshot = await call('Page.captureScreenshot', {format: 'png'});
+    await writeFile(process.env.CELESTE_EDITOR_SCREENSHOT, Buffer.from(screenshot.data, 'base64'));
+  }
+  const savedRename = 'RENAMED_ID';
+  const renameRow = 'button[data-entry-id="RENAME_ME"]';
+  const renamedRow = 'button[data-entry-id="' + savedRename + '"]';
+  const renameInput = '[aria-label="Rename dialogue ID"]';
+  const nameSelected = () => evaluate(`(() => {
+    const input = document.querySelector('${renameInput}');
+    return input && document.activeElement === input && input.selectionStart === 0 &&
+      input.selectionEnd === input.value.length && input.value === 'RENAME_ME';
+  })()`);
+  async function typeId(value) {
+    await evaluate(`(() => {
+      const input = document.querySelector('${renameInput}');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+      input.dispatchEvent(new Event('input', {bubbles:true}));
+    })()`);
+  }
+  await evaluate(`document.querySelector('${renameRow}').scrollIntoView({block:'nearest'})`);
+  const doublePoint = await at(renameRow);
+  await clickPoint(doublePoint);
+  await clickPoint(doublePoint, 2);
+  assert.ok(await nameSelected());
+  await typeId('');
+  await key('Enter','Enter',0,13);
+  await until("document.querySelector('.entry-rename-error')?.textContent.includes('Start with a letter')");
+  await typeId('MOD_FIRST');
+  await key('Enter','Enter',0,13);
+  await until("document.querySelector('.entry-rename-error')?.textContent.includes('already exists')");
+  await key('Escape','Escape',0,27);
+  await until("!document.querySelector('.entry-rename')");
+
+  const menuPoint = await at(renameRow);
+  await call('Input.dispatchMouseEvent', {type:'mousePressed', ...menuPoint, button:'right', clickCount:1});
+  await call('Input.dispatchMouseEvent', {type:'mouseReleased', ...menuPoint, button:'right', clickCount:1});
+  await until("Boolean(document.querySelector('.entry-context-menu [role=menuitem]'))");
+  await pointer('.entry-context-menu [role=menuitem]');
+  assert.ok(await nameSelected());
+  await evaluate("document.querySelector('.entry-rename button[type=button]').click()");
+  await until("!document.querySelector('.entry-rename')");
+
+  await selectText(0, 'Before');
+  await call('Input.insertText', {text:'Unfinished draft'});
+  await until("document.querySelectorAll('.cm-content')[0].innerText.includes('Unfinished draft')");
+  await evaluate(`document.querySelector('${renameRow}').focus()`);
+  await key('Enter','Enter',0,13);
+  assert.ok(await nameSelected());
+  await typeId(savedRename);
+  await key('Enter','Enter',0,13);
+  await until("document.querySelector('.entry-rename')?.textContent.includes('Update 3 dialogue references')");
+  await evaluate("Array.from(document.querySelectorAll('.entry-rename label')).find(label=>label.textContent.includes('Update 3 dialogue references')).querySelector('input').click()");
+  await key('Enter','Enter',0,13);
+  await until(`document.activeElement === document.querySelector('${renamedRow}') && document.querySelectorAll('.cm-content').length === 2`);
+  assert.equal((await editorState(0)).source, 'Unfinished draft');
+  assert.equal((await editorState(1)).source, 'Avant');
+
+  await key('z','KeyZ',modKey,90);
+  await until(`document.activeElement === document.querySelector('${renameRow}')`);
+  assert.equal((await editorState(0)).source, 'Unfinished draft');
+  await key('z','KeyZ',modKey|8,90);
+  await until(`document.activeElement === document.querySelector('${renamedRow}')`);
+  await evaluate("document.querySelector('button[data-entry-id=RENAME_REF]').click()");
+  await until("document.querySelectorAll('.cm-content')[0]?.textContent.includes('{+ RENAMED_ID}')");
+  assert.equal((await editorState(1)).source, '{+RENAMED_ID}');
+  await evaluate("document.querySelector('.file-menu summary').click()");
+  await evaluate("Array.from(document.querySelectorAll('.file-dropdown button')).find(b=>b.firstElementChild.textContent === 'Save All').click()");
+  await until("document.querySelector('.statusbar').textContent.includes('No unsaved changes')");
+  assert.equal(await readFile(spanishPath, 'utf8'), spanishSource.replaceAll('RENAME_ME', savedRename));
+  assert.equal(await readFile(frenchPath, 'utf8'), editedFrench.replaceAll('RENAME_ME', savedRename));
+  assert.equal(await readFile(sourceFile, 'utf8'), editedEnglish.replace('RENAME_ME=Before', savedRename + '=Unfinished draft')
+    .replace('{+ RENAME_ME}', '{+ RENAMED_ID}'));
+
+  // Return to the shared fixture, then undo the body edit using its original editor history.
+  await evaluate("document.querySelector('.file-menu summary').click()");
+  await evaluate("Array.from(document.querySelectorAll('.file-dropdown button')).find(b=>b.firstElementChild.textContent === 'Undo rename').click()");
+  await until(`document.activeElement === document.querySelector('${renameRow}')`);
+  await evaluate("document.querySelectorAll('.cm-content')[0].focus()");
+  await key('z','KeyZ',modKey,90);
+  await until("document.querySelectorAll('.cm-content')[0]?.textContent === 'Before'");
+  await evaluate("document.querySelector('.file-menu summary').click()");
+  await evaluate("Array.from(document.querySelectorAll('.file-dropdown button')).find(b=>b.firstElementChild.textContent === 'Save All').click()");
+  await until("document.querySelector('.statusbar').textContent.includes('No unsaved changes')");
+  assert.equal(await readFile(sourceFile, 'utf8'), editedEnglish);
+  assert.equal(await readFile(frenchPath, 'utf8'), editedFrench);
+  assert.equal(await readFile(spanishPath, 'utf8'), spanishSource);
+  await evaluate("document.querySelector('.entry:first-child').click()");
+
+  async function openAppearance() {
+    await evaluate("document.querySelector('.file-menu summary').click()");
+    await evaluate("Array.from(document.querySelectorAll('.file-dropdown button')).find(b=>b.firstElementChild.textContent === 'Settings').click()");
+    await until("Boolean(document.querySelector('.appearance summary'))");
+    await evaluate("document.querySelector('.appearance summary').click()");
+  }
+  const rootColor = value => `getComputedStyle(document.documentElement).backgroundColor === ${JSON.stringify(value)}`;
+  async function themeField(label, value) {
+    await evaluate(`(() => {
+      const field = [...document.querySelectorAll('.appearance input')].find(input => input.getAttribute('aria-label') ===
+        ${JSON.stringify(label)} || input.closest('label')?.firstChild?.textContent.trim() === ${JSON.stringify(label)});
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(value)});
+      field.dispatchEvent(new Event('input', {bubbles:true}));
+    })()`);
+  }
+  assert.ok(await evaluate(rootColor('rgb(18, 18, 18)')));
+  assert.equal(await evaluate("getComputedStyle(document.documentElement).getPropertyValue('--selection').trim()"), '#7f929f');
+  await button('Visual');
+  await until("Boolean(document.querySelector('.visual-page-card'))");
+  await clickPoint(await textPoint('Updated', 2));
+  await until("!document.querySelector('canvas').hidden && document.querySelector('.panel-meta').textContent.startsWith('English')");
+  await evaluate("document.querySelector('.static-control input:not(:checked)')?.click()");
+  await until("document.querySelector('.static-control input').checked");
+  const colorsBefore = await evaluate("document.querySelector('canvas').toDataURL()");
+  const dualGeometry = await toolbarGeometry();
+  await openAppearance();
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.appearance select[aria-label=\"Theme preset\"] option')].map(option => option.textContent)"),
+    ['Xtra Dark', 'Xtra Light']);
+  await choose('Theme preset', 'light');
+  await until(rootColor('rgb(231, 231, 231)'));
+  assert.equal(await evaluate("getComputedStyle(document.documentElement).colorScheme"), 'light');
+  assert.deepEqual(await toolbarGeometry(), dualGeometry);
+  assert.equal(await evaluate("document.querySelector('canvas').toDataURL()"), colorsBefore);
+  await themeField('Window hex', '#e3ded6');
+  await until(rootColor('rgb(227, 222, 214)'));
+  await button('Reset Window');
+  await until(rootColor('rgb(231, 231, 231)'));
+  await themeField('Editor font size', '19');
+  await themeField('Page spacing', '24');
+  await themeField('Page padding', '16');
+  await themeField('UI font size', '15');
+  await themeField('Card corner radius', '15');
+  await themeField('Border intensity', '55');
+  await until("getComputedStyle(document.querySelector('.visual-pane .cm-content')).fontSize === '19px'");
+  await until(`(() => {
+    const cards = [...document.querySelectorAll('.source-pane:first-child .visual-page-card')];
+    if (cards.length !== 2) return false;
+    const [first, second] = cards.map(card => card.getBoundingClientRect());
+    return getComputedStyle(cards[0]).borderRadius === '15px' && Math.abs(second.top - first.bottom - 24) < 1;
+  })()`);
+  await button('Close settings');
+  const styledGeometry = await toolbarGeometry();
+  await call('Emulation.setDeviceMetricsOverride', {width:850, height:800, deviceScaleFactor:1, mobile:false});
+  await until("document.querySelector('.toolbar-row').scrollWidth > document.querySelector('.toolbar-row').clientWidth");
+  await until("document.querySelectorAll('.editor-panes.dual .cm-editor').length === 2");
+  assert.deepEqual(await toolbarGeometry(), styledGeometry);
+  await call('Emulation.clearDeviceMetricsOverride');
+  await until("innerWidth > 850");
+  if (process.env.CELESTE_EDITOR_SCREENSHOT) {
+    const light = await call('Page.captureScreenshot', {format:'png'});
+    await writeFile(process.env.CELESTE_EDITOR_SCREENSHOT + '.light.png', Buffer.from(light.data, 'base64'));
+  }
+  const editBefore = await editorState();
+  await clickPoint(await textPoint('Second page', 3));
+  assert.equal((await editorState()).head, editBefore.source.indexOf('Second page') + 3);
+  await dragText(await textPoint('Second page', 2), await textPoint('Second page', 6));
+  assert.equal((await editorState()).selected, 'cond');
+  await call('Input.insertText', {text:'–'});
+  assert.match((await editorState()).source, /Se– page/);
+  await key('z', 'KeyZ', modKey, 90);
+  assert.equal((await editorState()).source, editBefore.source);
+  await until("document.querySelector('.statusbar').textContent.includes('No unsaved changes')");
+
+  await openAppearance();
+  await themeField('Preset name', 'Smoke Light');
+  await button('Save as custom preset');
+  await until("document.querySelector('.appearance select').selectedOptions[0].textContent === 'Smoke Light'");
+  await themeField('Preset name', 'Smoke Light Renamed');
+  await button('Rename');
+  await until("document.querySelector('.appearance select').selectedOptions[0].textContent === 'Smoke Light Renamed'");
+  await button('Duplicate');
+  await until("document.querySelector('.appearance select').selectedOptions[0].textContent === 'Smoke Light Renamed Copy'");
+  await button('Delete…');
+  await button('Delete Smoke Light Renamed Copy');
+  await until(rootColor('rgb(18, 18, 18)'));
+
+  const themePath = join(root, 'theme-import.json');
+  const imported = {...builtinThemes[1].theme, name: 'Imported Palette'};
+  imported.colors = {...imported.colors, bg: '#ede5dc'};
+  await writeFile(themePath, JSON.stringify(imported));
+  const documentNode = await call('DOM.getDocument');
+  const input = await call('DOM.querySelector', {nodeId: documentNode.root.nodeId, selector: '.appearance input[type=file]'});
+  await call('DOM.setFileInputFiles', {nodeId: input.nodeId, files: [themePath]});
+  await until(rootColor('rgb(237, 229, 220)'));
+
+  await call('Page.setDownloadBehavior', {behavior:'allow', downloadPath:root});
+  await button('Export JSON…');
+  const exported = await eventually(async () => readFile(join(root, 'Imported-Palette.json'), 'utf8').catch(() => undefined),
+    'Theme JSON did not download');
+  assert.deepEqual(JSON.parse(exported), {version:1, ...imported});
+
+  await themeField('Window hex', '#365c82');
+  await until(rootColor('rgb(54, 92, 130)'));
+  await button('Reset current theme');
+  await until(rootColor('rgb(237, 229, 220)'));
+  await themeField('Page spacing', '21');
+  await button('Close settings');
+  await button('Source');
+  await eventually(async () => {
+    const preferences = JSON.parse(await readFile(join(profile, 'editor-preferences.json'), 'utf8'));
+    return preferences.appearance?.draft?.sizes.pageGap === 21;
+  }, 'Live appearance settings did not persist');
+  await button('Visual');
+  await until("document.querySelector('.visual-page-header[data-page=\"2\"]') !== null");
+  await clickPoint(await textPoint('swift', 2));
+  const beforeLocale = await editorState();
+  await openAppearance();
+  await choose('App language', 'zh-CN');
+  await until("document.documentElement.lang === 'zh-CN' && document.querySelector('#settings-title').textContent === '设置'");
+  assert.equal(await evaluate("document.querySelector('.panel-heading h2').textContent"), '预览');
+  assert.equal(await evaluate("document.querySelector('.file-menu summary').firstChild.textContent.trim()"), '文件');
+  assert.equal(await evaluate("document.querySelector('.visual-page-header[data-page=\"1\"]').firstElementChild.textContent"), '第 1 页');
+  await until("Boolean(document.querySelector('button[aria-label=\"移除文字速度\"]'))");
+  assert.equal(await evaluate("document.querySelector('select[aria-label=\"对话语言\"]').value"), 'English.txt');
+  assert.equal(await evaluate("document.querySelector('select[aria-label=\"第二对话语言\"]').value"), 'French.txt');
+  assert.deepEqual(await editorState(), beforeLocale);
+  await button('关闭设置');
+  await button('源码');
+  await eventually(async () => JSON.parse(await readFile(join(profile, 'editor-preferences.json'), 'utf8')).uiLanguage === 'zh-CN',
+    'The interface language did not persist');
+  // Close the clean window before starting a new app with its saved profile.
+  await evaluate('void window.close()').catch(() => {});
+  await stop();
+
+  const reopened = await launch();
+  await reopened.until("document.documentElement.lang === 'zh-CN' && document.querySelector('.panel-heading h2').textContent === '预览'");
+  await reopened.evaluate("document.querySelector('.file-menu summary').click()");
+  await reopened.evaluate("[...document.querySelectorAll('.file-dropdown button')].find(button => button.firstElementChild.textContent === '设置').click()");
+  await reopened.until("Boolean(document.querySelector('#app-language'))");
+  await reopened.evaluate("(() => {const select = document.querySelector('#app-language'); select.value = 'en'; select.dispatchEvent(new Event('change', {bubbles:true}));})()");
+  await reopened.until("document.documentElement.lang === 'en' && document.querySelector('#settings-title').textContent === 'Settings'");
+  await reopened.evaluate("document.querySelector('[aria-label=\"Close settings\"]').click()");
+  await reopened.until(rootColor('rgb(237, 229, 220)'));
+  assert.equal(await reopened.evaluate("document.documentElement.style.getPropertyValue('--page-gap')"), '21px');
+  await reopened.until("document.querySelector('.cm-content').innerText.includes('Updated')");
+  await reopened.until("!document.querySelector('canvas').hidden");
+  await reopened.evaluate(`(() => {const input = document.querySelector('[aria-label="Second language"]');
+    input.value = 'French.txt'; input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await reopened.until("document.querySelectorAll('.cm-content')[1]?.innerText.includes('中文')");
+  await reopened.evaluate("document.querySelectorAll('.cm-content')[0].focus()");
+  const editedExternally = source.replace('{+SHARED}', 'External change');
+  await writeFile(sourceFile, editedExternally);
+  await reopened.evaluate("document.querySelector('.cm-content').focus()");
+  await reopened.call('Input.insertText', {text: 'New draft. '});
+  await reopened.until("document.querySelector('.statusbar').textContent.includes('1 unsaved file')");
+  await reopened.evaluate("document.querySelector('.file-menu summary').click(); document.querySelector('.save-button').click()");
+  await reopened.until("document.querySelector('.statusbar').textContent.includes('changed on disk')");
+  assert.equal(await readFile(sourceFile, 'utf8'), editedExternally);
+  await reopened.evaluate("document.querySelectorAll('.cm-content')[1].focus()");
+  await reopened.call('Input.insertText', {text:'A'});
+  await reopened.until("document.querySelector('.statusbar').textContent.includes('2 unsaved files')");
+  await reopened.evaluate("document.querySelector('.file-menu summary').click()");
+  await reopened.evaluate("Array.from(document.querySelectorAll('.file-dropdown button')).find(b=>b.firstElementChild.textContent === 'Save All').click()");
+  await reopened.until("document.querySelector('.statusbar').textContent.includes('Saved French.txt') && document.querySelector('.statusbar').textContent.includes('changed on disk')");
+  assert.equal(await readFile(sourceFile, 'utf8'), editedExternally);
+  assert.equal(await readFile(frenchPath, 'utf8'), editedFrench.replace('中文', 'A中文'));
+  const realZip = process.env.CELESTE_REAL_MOD_ZIP;
+  if (realZip) {
+    await stop();
+    const realMod = join(root, 'Real mod validation');
+    await mkdir(join(realMod, 'Dialog'), {recursive:true});
+    for (const name of ['everest.yaml', 'Dialog/English.txt']) {
+      const unpack = await promisify(execFile)('unzip', ['-p', realZip, name], {encoding:'buffer', maxBuffer:8 * 1024 * 1024});
+      await writeFile(join(realMod, name), unpack.stdout);
+    }
+    await writeFile(join(profile, 'editor-preferences.json'), JSON.stringify({recent:[{content:resolve(content),mod:realMod}],context:{}}));
+    const real = await launch('');
+    async function realEntry(id) {
+      await real.evaluate(`(() => {const field=document.querySelector('input[type=search]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,${JSON.stringify(id)});
+        field.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+      await real.until(`Boolean([...document.querySelectorAll('.entry-name')].find(item=>item.textContent===${JSON.stringify(id)}))`);
+      await real.evaluate(`Array.from(document.querySelectorAll('.entry')).find(item=>item.querySelector('.entry-name').textContent===${JSON.stringify(id)}).click()`);
+      await real.until("!document.querySelector('canvas').hidden");
+    }
+    await realEntry('SSC2025_corkr900_cs_pirateship');
+    await real.evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.innerText.trim()==='Visual').click()");
+    await real.until("document.querySelectorAll('.visual-page-header').length > 5 && document.querySelectorAll('[data-text-run]').length >= 2");
+    await realEntry('SSC2025_corkr900_chainboost_help');
+    await real.until("document.querySelectorAll('.visual-page-header').length === 2");
+    await real.evaluate(`document.querySelector('button[aria-label^="Edit CORKR900_BIRB"]').click()`);
+    await real.until("document.querySelector('.widget-portrait img')?.naturalWidth > 0");
+    assert.ok(await real.evaluate("document.querySelector('.widget-portrait img').alt.toLowerCase().includes('corkr900_birb')"));
+    assert.ok(await real.evaluate(`(() => {
+      const canvas=document.querySelector('canvas');
+      const region=canvas.getContext('2d').getImageData(1495,90,210,220).data;
+      let colored=0;
+      for(let i=0;i<region.length;i+=4) if(region[i+3]>230 && Math.max(region[i],region[i+1],region[i+2])>80) colored++;
+      return colored>1000;
+    })()`));
+    console.log('Real mod check passed: Secret Santa cutscene pages and overlapping effects, and the dependency ZIP’s birb portrait rendered on the canvas and in its property picker.');
+  }
+  assert.deepEqual(uncaught, []);
+  console.log('Electron smoke passed on ' + process.platform + '/' + process.arch + ': mod opened, portrait and glyphs drawn, ' +
+    'nested glyph navigated to source, CodeMirror edited, cursor playback started, ID changes retained, ' +
+    'native pointer selection across attributes and pages, formatting and undo, visual line breaks, portrait picker, CJK composition, two-language save and reopen, ' +
+    'inline rename, reference updates across languages, rename undo/redo, light and dark themes, live theme geometry, JSON download and import, persisted appearance, unrelated bytes preserved, and external conflict rejected.');
+} finally {
+  await stop();
+  await rm(root, {recursive: true, force: true});
+}

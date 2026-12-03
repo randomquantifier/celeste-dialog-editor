@@ -1,0 +1,508 @@
+import {DialogueDocument, entryPattern, sourceLines} from './document.ts';
+import type {SourceSpan} from './document.ts';
+
+export type Expansion = {kind: 'insert' | 'runtime'; name: string; source: SourceSpan};
+export type Origin = {source: SourceSpan; via: readonly Expansion[]; sourceLineBreak?: boolean};
+type MappedText = {text: string; origins: Origin[]};
+
+export type Language = {
+  id: string; face: string; size: number; split: RegExp; commas: string; periods: string;
+  entries: Map<string, string>; mappedEntries: Map<string, MappedText>;
+};
+
+const emptyText = (): MappedText => ({text: '', origins: []});
+
+function append(target: MappedText, part: MappedText) {
+  target.text += part.text;
+  for (const origin of part.origins) target.origins.push(origin);
+}
+
+function portion(value: MappedText, from: number, to: number): MappedText {
+  return {text: value.text.slice(from, to), origins: value.origins.slice(from, to)};
+}
+
+function extent(value: MappedText, from: number, to: number): Origin {
+  const first = value.origins[from];
+  const last = value.origins[to - 1];
+  const source = first.source.sourceId === last.source.sourceId && first.via === last.via
+    ? {...first.source, to: last.source.to} : first.source;
+  return {source, via: first.via, sourceLineBreak: first.sourceLineBreak};
+}
+
+function repeated(text: string, origin: Origin): MappedText {
+  return {text, origins: Array(text.length).fill(origin)};
+}
+
+function replaceMapped(value: MappedText, pattern: RegExp, replace: (match: RegExpExecArray, origin: Origin) => MappedText) {
+  const output = emptyText();
+  let offset = 0;
+  for (const match of value.text.matchAll(pattern)) {
+    append(output, portion(value, offset, match.index));
+    offset = match.index + match[0].length;
+    append(output, replace(match, extent(value, match.index, offset)));
+  }
+  append(output, portion(value, offset, value.text.length));
+  return output;
+}
+
+export function readLanguage(source: string | DialogueDocument, base?: Language): Language {
+  const document = typeof source === 'string' ? DialogueDocument.fromText('dialogue', source) : source;
+  const language: Language = {
+    id: 'english', face: 'Renogare', size: 64, split: /(\s|\{|\})/,
+    commas: ',', periods: '.!?', ...base,
+    entries: new Map(base?.entries), mappedEntries: new Map(base?.mappedEntries),
+  };
+  let key = '';
+  let entry = emptyText();
+  let previous = emptyText();
+  const flush = () => {
+    if (key) {
+      language.entries.set(key, entry.text);
+      language.mappedEntries.set(key, entry);
+    }
+  };
+  const via: Expansion[] = [];
+  for (const raw of sourceLines(document.text)) {
+    const trimmed = raw.text.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const start = raw.from + raw.text.length - raw.text.trimStart().length;
+    const original = {text: trimmed, origins: Array.from({length: trimmed.length}, (_, index) => ({
+      source: {sourceId: document.sourceId, from: start + index, to: start + index + 1}, via,
+    }))};
+    const portraits = replaceMapped(original, /\[([^\[\\]*(?:\\.[^\]\\]*)*)\]/g,
+      (match, origin) => repeated('{portrait ' + match[1] + '}', origin));
+    const line = replaceMapped(portraits, /\\#/g, (_, origin) => repeated('#', origin));
+    const assignment = entryPattern.exec(line.text);
+    if (assignment) {
+      flush();
+      key = assignment[1].toLowerCase();
+      const value = assignment[2].trim();
+      const from = line.text.length - value.length;
+      entry = portion(line, from, line.text.length);
+      switch (key) {
+        case 'language': language.id = value.split(',')[0]; break;
+        case 'font': {
+          const [face, size] = value.split(',');
+          language.face = face.trim();
+          language.size = Number(size);
+          break;
+        }
+        case 'split_regex': language.split = new RegExp(value); break;
+        case 'commas': language.commas = value; break;
+        case 'periods': language.periods = value; break;
+        case 'icon': case 'order': break;
+        default: previous = line; continue;
+      }
+      key = '';
+      entry = emptyText();
+    } else if (key) {
+      if (entry.text && !/\{(?:n|break)\}$/.test(entry.text) && !/^(?:\{[^}]*\}\s*)*$/.test(previous.text)) {
+        const prior = previous.origins.at(-1)!.source;
+        const next = line.origins[0].source;
+        append(entry, repeated('{break}', {source: {...prior, from: prior.to, to: next.from}, via, sourceLineBreak: true}));
+      }
+      append(entry, line);
+    }
+    previous = line;
+  }
+  flush();
+  return language;
+}
+
+function expandEntry(language: Language, id: string, diagnostics: Set<string>): MappedText {
+  function expand(key: string, parents: string[], via: readonly Expansion[]): MappedText {
+    const entry = language.mappedEntries.get(key);
+    if (parents.includes(key) || parents.length >= 64 || !entry) {
+      diagnostics.add('Unresolved or recursive insert: ' + key);
+      const source = via.at(-1)?.source;
+      return source ? repeated('[XXX]', {source, via}) : emptyText();
+    }
+    const value = via.length ? {text: entry.text, origins: entry.origins.map(origin => ({...origin, via}))} : entry;
+    return replaceMapped(value, /\{\+\s*(.*?)\}/g, (match, origin) => {
+      const target = match[1].toLowerCase();
+      return expand(target, [...parents, key], [...via, {kind: 'insert', name: target, source: origin.source}]);
+    });
+  }
+  return expand(id.toLowerCase(), [], []);
+}
+
+export function resolveEntry(language: Language, id: string, diagnostics: Set<string>): string {
+  return expandEntry(language, id, diagnostics).text;
+}
+
+export type PreviewContext = {
+  playerName?: string;
+  theoSisterName?: string;
+  theoSisterDefaultName?: string;
+  theoSisterAlternateName?: string;
+};
+
+function resolveSavedata(language: Language, font: Font, context: PreviewContext, diagnostics: Set<string>) {
+  const localized = (id: string, fallback: string): MappedText => {
+    if (!language.entries.has(id)) return {text: fallback, origins: []};
+    const value = expandEntry(language, id, diagnostics);
+    return replaceMapped(value, /\{[^}]*\}/g, (match, origin) => repeated(/^(?:\{n\}|\{break\})$/.test(match[0]) ? '\n' : '', origin));
+  };
+  const override = (text: string): MappedText => ({text, origins: []});
+  const defaultName = localized('file_default', 'Madeline');
+  const playerName = context.playerName ? override(context.playerName) : defaultName;
+  const sister = context.theoSisterDefaultName ? override(context.theoSisterDefaultName) : localized('theo_sister_name', 'Alex');
+  const alternate = context.theoSisterAlternateName ? override(context.theoSisterAlternateName) : localized('theo_sister_alt_name', 'Maddy');
+  const sisterName = context.theoSisterName ? override(context.theoSisterName)
+    : playerName.text.toLowerCase().includes(sister.text.toLowerCase()) ? alternate : sister;
+  const displayName = playerName.text.split('').every(character => character === ' ' || font.glyphs.has(character.charCodeAt(0)))
+    ? playerName : defaultName;
+  return {name: displayName, theosistername: sisterName};
+}
+
+function splitOffsets(source: string, pattern: RegExp) {
+  const tokens: {text: string; from: number; to: number}[] = [];
+  function add(from: number, to: number) {
+    if (to > from) tokens.push({text: source.slice(from, to), from, to});
+  }
+  let start = 0;
+  const regex = new RegExp(pattern.source, pattern.flags.replace(/[dgy]/g, '') + 'dg');
+  for (const match of source.matchAll(regex)) {
+    const end = match.index + match[0].length;
+    if (end === start || (match.index === source.length && end === match.index)) continue;
+    add(start, match.index);
+    for (const range of match.indices!.slice(1)) {
+      if (range) add(...range);
+    }
+    start = end;
+  }
+  add(start, source.length);
+  return tokens;
+}
+
+export type Metric = {
+  id: number; page: number; x: number; y: number; width: number; height: number;
+  dx: number; dy: number; advance: number; kerning: Map<number, number>;
+};
+export type Font = {
+  file: string; face: string; size: number; lineHeight: number;
+  pages: Map<number, string>; glyphs: Map<number, Metric>;
+};
+
+export function readFont(source: string, file: string): Font {
+  // BMFont XML uses simple elements with quoted attributes. The preview does not expand XML entities beyond the five predefined ones.
+  const font: Font = {file, face: '', size: 0, lineHeight: 0, pages: new Map(), glyphs: new Map()};
+  const kernings: {first: number; second: number; amount: number}[] = [];
+  const entities: Record<string, string> = {amp: '&', quot: '"', apos: "'", lt: '<', gt: '>'};
+  for (const row of source.matchAll(/<(info|common|page|char|kerning)\s+([^>]+)>/g)) {
+    const attributes: Record<string, string> = {};
+    for (const [, key, , value] of row[2].matchAll(/(\w+)=(["'])(.*?)\2/g)) {
+      attributes[key] = value.replace(/&(amp|quot|apos|lt|gt);/g, (_, name: string) => entities[name]);
+    }
+    const num = (key: string) => Number(attributes[key]);
+    switch (row[1]) {
+      case 'info': font.face = attributes.face; font.size = num('size'); break;
+      case 'common': font.lineHeight = num('lineHeight'); break;
+      case 'page': font.pages.set(num('id'), attributes.file); break;
+      case 'char':
+        font.glyphs.set(num('id'), {
+          id: num('id'), page: Number(attributes.page ?? 0), x: num('x'), y: num('y'),
+          width: num('width'), height: num('height'), dx: num('xoffset'), dy: num('yoffset'),
+          advance: num('xadvance'), kerning: new Map(),
+        });
+        break;
+      case 'kerning': kernings.push({first: num('first'), second: num('second'), amount: num('amount')}); break;
+    }
+  }
+  for (const {first, second, amount} of kernings) font.glyphs.get(first)?.kerning.set(second, amount);
+  if (!font.face || !(font.size > 0) || !(font.lineHeight > 1) || !font.pages.size || !font.glyphs.size) {
+    throw new Error('Invalid XML bitmap font: ' + file);
+  }
+  return font;
+}
+
+export function mergeFontLayers(base: Font[], mod: Font[]): Font[] {
+  const sizes = new Map<string, Font>();
+  for (const font of [...base, ...mod]) {
+    const key = font.face + '\0' + font.size;
+    const existing = sizes.get(key);
+    if (!existing) {
+      sizes.set(key, {...font, pages: new Map(font.pages), glyphs: new Map(font.glyphs)});
+      continue;
+    }
+    const pageIds = new Map<number, number>();
+    let next = Math.max(-1, ...existing.pages.keys()) + 1;
+    for (const [id, glyph] of font.glyphs) {
+      if (existing.glyphs.has(id)) continue;
+      const page = font.pages.get(glyph.page);
+      if (!page) continue;
+      if (!pageIds.has(glyph.page)) {
+        pageIds.set(glyph.page, next);
+        existing.pages.set(next++, page);
+      }
+      existing.glyphs.set(id, {...glyph, page: pageIds.get(glyph.page)!});
+    }
+  }
+  return [...sizes.values()];
+}
+
+export function selectFont(fonts: Font[], face: string, size: number): Font {
+  const sizes = fonts.filter(font => font.face === face).sort((a, b) => a.size - b.size);
+  const font = sizes.find(font => font.size >= size) ?? sizes.at(-1);
+  if (!font) throw new Error('Missing bitmap font face: ' + face);
+  return font;
+}
+
+export type Portrait = {sprite: string; expression: string; right: boolean; flip: boolean; upsideDown: boolean};
+type Pose = {seed: number; portrait: Portrait | null; since: number; beginUntil: number; talking: boolean; animationSince: number};
+export type Glyph = {
+  index: number; origin: Origin; character: string; metric: Metric; x: number; y: number; at: number;
+  color: string; scale: number; wave: boolean; shake: boolean; impact: boolean;
+};
+export type PageBoundary = {kind: 'explicit' | 'source-line' | 'automatic'; origin: Origin};
+export type Page = {boundary?: PageBoundary; glyphs: Glyph[]; width: number; height: number; lines: number; end: number; clockOrigin: number; poses: {at: number; pose: Pose}[]};
+export type PlaybackPosition = {page: number; time: number; glyph?: number};
+export type SourcePosition = PlaybackPosition & {origin: Origin};
+export type Score = {pages: Page[]; sourcePositions: SourcePosition[]; diagnostics: Set<string>; padding: number; maxWidth: number; slotHeight: number};
+
+export function compile(language: Language, id: string, font: Font,
+  beginDuration: (portrait: Portrait) => number = () => 0, context: PreviewContext = {}): Score {
+  const diagnostics = new Set<string>();
+  const source = expandEntry(language, id, diagnostics);
+  const parts = splitOffsets(source.text, language.split);
+  const savedata = resolveSavedata(language, font, context, diagnostics);
+  const sourcePositions: SourcePosition[] = [];
+  const lineHeight = font.lineHeight - 1;
+  const linesPerPage = Math.floor(240 / lineHeight);
+  const slotHeight = linesPerPage * lineHeight;
+  const padding = (272 - slotHeight) / 2;
+  const maxWidth = Math.trunc(1688 - 2 * padding - 272);
+  const pages: Page[] = [];
+  let pose: Pose = {seed: 0, portrait: null, since: 0, beginUntil: 0, talking: false, animationSince: 0};
+  let page: Page;
+  let time = 0;
+  let x = 0;
+  let y = 0;
+  let lineScale = 0;
+  let lineEnd = 0;
+  let index = 0;
+  let color = '#d3d3d3';
+  const colors: string[] = [];
+  let scale = 1;
+  let delay = 0.01;
+  let wave = false;
+  let shake = false;
+  let impact = false;
+  let accumulated = 0;
+  let clockOrigin = 0;
+  const lastPortrait: [Portrait | null, Portrait | null] = [null, null];
+
+  function openPage(boundary?: PageBoundary) {
+    // The preview's clock is local to this page. Carry the portrait and its elapsed phase over the boundary.
+    pose = {...pose, since: pose.since - time, beginUntil: pose.beginUntil - time, animationSince: pose.animationSince - time};
+    clockOrigin += time;
+    time = 0;
+    accumulated = 0;
+    x = y = lineEnd = lineScale = 0;
+    page = {boundary, glyphs: [], width: 0, height: 0, lines: 1, end: 0, clockOrigin, poses: [{at: 0, pose}]};
+    pages.push(page);
+  }
+  function closeLine() {
+    page.width = Math.max(page.width, Math.trunc(lineEnd));
+  }
+  function talk(talking: boolean) {
+    if (pose.talking !== talking) {
+      pose = {...pose, talking, animationSince: time};
+      page.poses.push({at: time, pose});
+    }
+  }
+  function endPage() {
+    closeLine();
+    page.height = y + lineScale * font.lineHeight;
+    talk(false);
+    page.end = time;
+  }
+  function newLine(origin: Origin) {
+    closeLine();
+    if (page.lines > linesPerPage) {
+      endPage();
+      openPage({kind: 'automatic', origin});
+    } else {
+      page.lines++;
+      y += (lineScale || 1) * font.lineHeight;
+      x = lineEnd = lineScale = 0;
+    }
+  }
+  function wait(seconds: number) {
+    if (!Number.isFinite(seconds) || seconds < 0) return;
+    accumulated += seconds;
+    if (accumulated >= 0.016) {
+      time += accumulated;
+      accumulated = 0;
+    }
+  }
+  function addWord(word: string, origins: Origin[]) {
+    let width = 0;
+    for (let i = 0; i < word.length; i++) {
+      const metric = font.glyphs.get(word.charCodeAt(i));
+      if (metric) width += metric.advance + (metric.kerning.get(word.charCodeAt(i + 1)) ?? 0);
+    }
+    if (x + Math.max(0, width) * scale > maxWidth && origins[0]) newLine(origins[0]);
+    for (let i = 0; i < word.length; i++) {
+      const character = word[i];
+      if ((!x && character === ' ') || character === '\\') continue;
+      const metric = font.glyphs.get(word.charCodeAt(i));
+      if (!metric) {
+        diagnostics.add('Missing glyph U+' + word.charCodeAt(i).toString(16).toUpperCase().padStart(4, '0'));
+        continue;
+      }
+      const punctuation = language.commas.includes(character) ? 0.15 : language.periods.includes(character) ? 0.3 : 0;
+      if (!punctuation) talk(true);
+      const origin = origins[i];
+      page.glyphs.push({index: index++, origin, character, metric, x, y, at: time, color, scale, wave, shake, impact});
+      sourcePositions.push({page: pages.length - 1, time, glyph: page.glyphs.length - 1, origin});
+      lineScale = Math.max(lineScale, scale);
+      lineEnd = x + metric.advance * scale;
+      x = lineEnd + (metric.kerning.get(word.charCodeAt(i + 1)) ?? 0) * scale;
+      wait(impact ? 0.0035 : delay + (i === word.length - 1 && word[i - 1] !== '\\' ? punctuation : 0));
+    }
+  }
+  function setPortrait(portrait: Portrait | null) {
+    const changed = portrait?.sprite !== pose.portrait?.sprite || portrait?.expression !== pose.portrait?.expression;
+    const duration = changed && portrait ? beginDuration(portrait) : 0;
+    pose = changed
+      ? {seed: pose.seed + 1, portrait, since: time, beginUntil: time + duration, talking: false, animationSince: time + duration}
+      : {...pose, portrait};
+    page.poses.push({at: time, pose});
+    time += duration;
+  }
+
+  openPage();
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part.text !== '{') {
+      addWord(part.text, source.origins.slice(part.from, part.to));
+      continue;
+    }
+    let close = i + 1;
+    while (close < parts.length && parts[close].text !== '}') close++;
+    if (close === parts.length) { diagnostics.add('Unclosed command'); break; }
+    const [command, ...args] = parts.slice(i + 1, close).map(part => part.text).filter(part => part.trim());
+    const origin = extent(source, part.from, parts[close].to);
+    i = close;
+    if (!command) continue;
+    if (command !== 'savedata' && command !== 'break') {
+      sourcePositions.push({page: pages.length - 1, time, origin});
+    }
+    if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(command)) {
+      talk(false);
+      wait(Number(command));
+      continue;
+    }
+    if (command.startsWith('#')) {
+      const value = command.slice(1) || args[0];
+      const aliases: Record<string, string> = {red: 'ff0000', green: '008000', blue: '0000ff'};
+      if (!value) color = colors.pop() ?? '#d3d3d3';
+      else if (Object.hasOwn(aliases, value) || /^[a-f\d]{6}$/i.test(value)) {
+        colors.push(color);
+        color = '#' + (aliases[value] ?? value);
+      } else diagnostics.add('Unsupported color: ' + value);
+      continue;
+    }
+    switch (command) {
+      case 'n': newLine(origin); break;
+      case 'break':
+        endPage();
+        openPage({kind: origin.sourceLineBreak ? 'source-line' : 'explicit', origin});
+        sourcePositions.push({page: pages.length - 1, time, origin});
+        break;
+      case '~': wave = true; break;
+      case '/~': wave = false; break;
+      case '*': shake = true; break;
+      case '/*': shake = false; break;
+      case '!': impact = true; break;
+      case '/!': impact = false; break;
+      case 'big': scale = 1.5; break;
+      case '/big': scale = 1; break;
+      case '>>': delay = Number(args[0]) > 0 ? 0.01 / Number(args[0]) : 0.01; break;
+      case '/>>': delay = 0.01; break;
+      case 's': x += 5 * (args[0] === undefined ? 1 : Number.parseInt(args[0]) || 0); break;
+      case 'portrait': {
+        const flags = ['left', 'right', 'flip', 'upsidedown', 'pop'];
+        const [sprite, expression = 'normal'] = args.filter(arg => !flags.includes(arg));
+        if (!sprite || sprite === 'none') setPortrait(null);
+        else {
+          const right = args.includes('right');
+          const portrait = {sprite: sprite.toLowerCase(), expression: expression.toLowerCase(), right,
+            flip: args.includes('flip'), upsideDown: args.includes('upsidedown')};
+          lastPortrait[Number(right)] = portrait;
+          setPortrait(portrait);
+          if (args.includes('pop')) diagnostics.add('Portrait pop is omitted');
+        }
+        break;
+      }
+      case 'left': case 'right': setPortrait(lastPortrait[Number(command === 'right')]); break;
+      case 'savedata': {
+        const name = args[0]?.toLowerCase() ?? '';
+        const value = name === 'name' || name === 'theosistername' ? savedata[name] : undefined;
+        if (!value) {
+          diagnostics.add('Unknown savedata variable: ' + (args[0] ?? ''));
+          sourcePositions.push({page: pages.length - 1, time, origin});
+          const marker = '[SD:' + (args[0] ?? '') + ']';
+          addWord(marker, repeated(marker, origin).origins);
+          break;
+        }
+        const via: Expansion[] = [...origin.via, {kind: 'runtime', name, source: origin.source}];
+        const initialPosition = sourcePositions.length;
+        addWord(value.text, Array.from({length: value.text.length}, (_, index) => ({
+          source: value.origins[index]?.source ?? origin.source,
+          via: [...via, ...(value.origins[index]?.via ?? [])],
+        })));
+        if (initialPosition === sourcePositions.length) sourcePositions.push({page: pages.length - 1, time, origin});
+        break;
+      }
+      case 'anchor': break; // The standalone view crops to the textbox.
+      case 'trigger': case 'silent_trigger': talk(false); break;
+      default: diagnostics.add('Unsupported command: ' + command);
+    }
+  }
+  endPage();
+  return {pages, diagnostics, padding, maxWidth, slotHeight, sourcePositions};
+}
+
+export function portraitAt(page: Page, time: number): Pose {
+  let low = 0;
+  let high = page.poses.length;
+  while (low + 1 < high) {
+    const mid = (low + high) >>> 1;
+    if (page.poses[mid].at <= time) low = mid;
+    else high = mid;
+  }
+  return page.poses[low].pose;
+}
+
+export function originAtGlyph(score: Score, page: number, glyph: number): Origin | undefined {
+  return score.pages[page]?.glyphs[glyph]?.origin;
+}
+
+export function positionsAtSource(score: Score, sourceId: string, offset: number): SourcePosition[] {
+  return score.sourcePositions.filter(({origin}) => [origin.source, ...origin.via.map(expansion => expansion.source)]
+    .some(span => span.sourceId === sourceId && span.from <= offset && offset < span.to));
+}
+
+export function positionAtSource(score: Score, sourceId: string, offset: number): SourcePosition | undefined {
+  const exact = positionsAtSource(score, sourceId, offset)[0];
+  if (exact) return exact;
+  let after: SourcePosition | undefined;
+  let before: SourcePosition | undefined;
+  let afterOffset = Infinity;
+  let beforeOffset = -Infinity;
+  for (const position of score.sourcePositions) {
+    for (const span of [position.origin.source, ...position.origin.via.map(expansion => expansion.source)]) {
+      if (span.sourceId !== sourceId) continue;
+      if (span.from >= offset && span.from < afterOffset) {
+        after = position;
+        afterOffset = span.from;
+      } else if (span.to <= offset && span.to >= beforeOffset) {
+        before = position;
+        beforeOffset = span.to;
+      }
+    }
+  }
+  return after ?? before;
+}
