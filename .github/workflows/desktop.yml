@@ -62,10 +62,34 @@ jobs:
       - name: Build Linux AppImage
         if: matrix.platform == 'linux'
         run: npm run package -- --linux --x64
+      - name: List build outputs
+        if: always()
+        shell: bash
+        run: |
+          if [[ -d release ]]; then
+            ls -lh release
+          else
+            echo "No release directory was created."
+          fi
+      - name: Validate package filename
+        id: artifact
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          EXTENSION: ${{ matrix.extension }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          artifact="release/Celeste-Dialogue-Editor-${version}-${PLATFORM}-${ARCH}.${EXTENSION}"
+          if [[ ! -f "$artifact" || ! -s "$artifact" ]]; then
+            echo "::error::Expected a non-empty package at $artifact"
+            exit 1
+          fi
+          printf 'file=%s\n' "$artifact" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: desktop-${{ matrix.name }}
-          path: release/*-${{ matrix.arch }}.${{ matrix.extension }}
+          path: ${{ steps.artifact.outputs.file }}
           if-no-files-found: error
           compression-level: 0
 

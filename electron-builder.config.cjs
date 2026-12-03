@@ -1,3 +1,7 @@
+// GitHub Actions exports an empty string for an unavailable signing secret.
+// electron-builder treats an empty CSC_LINK as a path rather than an absent link.
+if (process.env.CSC_LINK === '') delete process.env.CSC_LINK;
+
 const developerId = Boolean(process.env.CSC_LINK || process.env.CSC_NAME);
 
 module.exports = {
@@ -18,6 +22,8 @@ module.exports = {
     target: [{target: 'nsis', arch: ['x64']}],
     icon: 'build-resources/icon.ico',
   },
+  // AppImage expands its arch macro to x86_64. Our Linux target is x64 only.
+  appImage: {artifactName: 'Celeste-Dialogue-Editor-${version}-linux-x64.${ext}'},
   linux: {
     target: [{target: 'AppImage', arch: ['x64']}],
     category: 'Development',
