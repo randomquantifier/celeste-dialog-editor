@@ -24,6 +24,8 @@ retired-appearance.json
 /settings.json
 /user-data/
 /profiles/
+*.cpuprofile
+*.heapsnapshot
 *.pem
 *.key
 *.p12

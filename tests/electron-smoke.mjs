@@ -58,7 +58,10 @@ async function eventually(check, error) {
 
 async function launch(expected = 'MOD_FIRST') {
   let log = '';
-  processHandle = spawn(electron, ['--remote-debugging-port=0', '--user-data-dir=' + profile, ...(packaged ? [] : [process.cwd()])],
+  // Keep the render clock running when the test window is occluded by the desktop.
+  processHandle = spawn(electron, ['--remote-debugging-port=0', '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding', '--disable-background-timer-throttling',
+    '--user-data-dir=' + profile, ...(packaged ? [] : [process.cwd()])],
     {stdio: ['ignore', 'ignore', 'pipe'],
       env: packaged && process.platform === 'darwin' ? {...process.env, PATH: '/usr/bin:/bin:/usr/sbin:/sbin'} : process.env});
   processHandle.stderr.setEncoding('utf8').on('data', text => { log += text; });
@@ -73,9 +76,11 @@ async function launch(expected = 'MOD_FIRST') {
     socket.addEventListener('error', reject, {once: true});
   });
   const requests = new Map();
+  let dragData;
   let id = 0;
   socket.addEventListener('message', ({data}) => {
     const message = JSON.parse(data);
+    if (message.method === 'Input.dragIntercepted') dragData = message.params.data;
     if (message.method === 'Runtime.exceptionThrown') uncaught.push(message.params.exceptionDetails);
     if (!message.id) return;
     const request = requests.get(message.id);
@@ -92,6 +97,7 @@ async function launch(expected = 'MOD_FIRST') {
     socket.send(JSON.stringify({id, method, params}));
   });
   await call('Runtime.enable');
+  await call('Page.bringToFront');
   const evaluate = async expression => {
     const result = await call('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
     if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
@@ -102,7 +108,7 @@ async function launch(expected = 'MOD_FIRST') {
   await until(expected ? "document.querySelector('.entry.selected')?.innerText === " + JSON.stringify(expected)
     : "Boolean(document.querySelector('.entry.selected'))");
   if (expected) await until("!document.querySelector('canvas').hidden");
-  return {call, evaluate, until};
+  return {call, evaluate, until, capturedDrag: () => eventually(() => dragData, 'No Chromium drag was intercepted')};
 }
 
 async function stop() {
@@ -235,7 +241,6 @@ try {
     await call('Input.dispatchKeyEvent', {type:'keyDown',key,code,modifiers,windowsVirtualKeyCode});
     await call('Input.dispatchKeyEvent', {type:'keyUp',key,code,modifiers,windowsVirtualKeyCode});
   }
-  const speedLabel = () => evaluate("document.querySelector('.speed-multiplier').textContent");
   const toolbarGeometry = () => evaluate(`(() => {
     const rows = [...document.querySelectorAll('.format-toolbar .toolbar-row')];
     const toolbar = document.querySelector('.format-toolbar').getBoundingClientRect();
@@ -314,7 +319,7 @@ try {
   const swiftPoint = await textPoint('swift', 2);
   const geometry = await toolbarGeometry();
   assert.equal(geometry.rows.length, 2);
-  assert.equal(await speedLabel(), '1×');
+  await until(`document.querySelector(".speed-multiplier")?.textContent === '1×'`);
   assert.equal(await evaluate("document.querySelectorAll('.attribute-bar:not(.active)').length"), 0);
   await call('Input.dispatchMouseEvent', {type:'mouseMoved', ...swiftPoint, button:'none'});
   await until("document.querySelector('.attribute-hover')?.textContent === 'Text speed'");
@@ -334,7 +339,7 @@ try {
   assert.equal((await editorState()).selected, 'wift{>>}{break}Sec');
   await clickPoint(await textPoint('swift', 2));
   await until("document.querySelector('.attribute-speed input')?.defaultValue === '2'");
-  assert.equal(await speedLabel(), '2×');
+  await until(`document.querySelector(".speed-multiplier")?.textContent === '2×'`);
   assert.deepEqual(await toolbarGeometry(), geometry);
   assert.equal(await evaluate("document.querySelector('.attribute-speed svg path').getAttribute('d')"),
     await evaluate("document.querySelector('.text-speed-tool svg path').getAttribute('d')"));
@@ -344,11 +349,11 @@ try {
   await call('Input.insertText', {text:'1.5'});
   await key('Enter','Enter',0,13);
   await until("document.querySelector('.attribute-speed input')?.defaultValue === '1.5'");
-  assert.equal(await speedLabel(), '1.5×');
+  await until(`document.querySelector(".speed-multiplier")?.textContent === '1.5×'`);
   assert.deepEqual(await toolbarGeometry(), geometry);
   await pointer('button[aria-label="Remove Text speed"]');
   await until("!document.querySelector('.visual-speed')");
-  assert.equal(await speedLabel(), '1×');
+  await until(`document.querySelector(".speed-multiplier")?.textContent === '1×'`);
   assert.deepEqual(await toolbarGeometry(), geometry);
   await key('z','KeyZ',modKey,90);
   await until("document.querySelector('.attribute-speed input')?.defaultValue === '1.5'");
@@ -361,8 +366,8 @@ try {
     return {label:button.textContent.trim(), size:[box.width,box.height], stroke:icon.getAttribute('stroke'),
       strokeWidth:icon.getAttribute('stroke-width'), path:icon.querySelector('path').getAttribute('d')};
   })`);
-  assert.deepEqual(commandIcons.map(icon => icon.label), ['Portrait', 'Wait', 'Reference', 'Line break', 'Page break', 'Space']);
-  assert.equal(new Set(commandIcons.map(icon => icon.path)).size, 6);
+  assert.deepEqual(commandIcons.map(icon => icon.label), ['Portrait', 'Wait', 'Reference', 'Line break', 'Page break', 'Space', 'Anchor']);
+  assert.equal(new Set(commandIcons.map(icon => icon.path)).size, 7);
   for (const icon of commandIcons) {
     assert.deepEqual(icon.size, [16, 16]);
     assert.equal(icon.stroke, 'currentColor');
@@ -897,6 +902,180 @@ try {
       return colored>1000;
     })()`));
     console.log('Real mod check passed: Secret Santa cutscene pages and overlapping effects, and the dependency ZIP’s birb portrait rendered on the canvas and in its property picker.');
+  }
+  const installedMods = process.env.CELESTE_REAL_MODS_DIR;
+  if (installedMods) {
+    await stop();
+    const vivid = join(installedMods, 'vividabyss_II (3)');
+    const stroll = join(installedMods, 'stroll_111');
+    const recent = [vivid, stroll].map(mod => ({content: resolve(content), mod}));
+    await writeFile(join(profile, 'editor-preferences.json'), JSON.stringify({recent, context: {}}));
+    const real = await launch('');
+    await real.evaluate(`(() => {
+      window.drawnBitmapSizes = new Set();
+      const original = CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage = function(image, ...args) {
+        if (this.canvas.matches('canvas[aria-label="Rendered dialogue"]') && image instanceof ImageBitmap) {
+          window.drawnBitmapSizes.add(image.width + 'x' + image.height);
+          if (image.width === 199 && image.height === 199) {
+            const [x, y, width, height] = args;
+            const transform = this.getTransform();
+            window.emojiPoint = [transform.e + x + width / 2, transform.f + y + height / 2];
+          }
+        }
+        return original.call(this, image, ...args);
+      };
+    })()`);
+    async function select(id) {
+      await real.evaluate(`Array.from(document.querySelectorAll('.entry')).find(button =>
+        button.dataset.entryId === ${JSON.stringify(id)}).click()`);
+      await real.until(`document.querySelector('.entry.selected')?.dataset.entryId === ${JSON.stringify(id)}
+        && !document.querySelector('canvas').hidden`);
+    }
+    await select('poem_SS5_ABuffZucchini_StaticShift5_A');
+    await real.until("window.drawnBitmapSizes.has('199x199') && document.querySelector('.preview-stage').getAttribute('aria-busy') === 'false'");
+    const [x, y] = await real.evaluate(`(() => {
+      const canvas = document.querySelector('.preview canvas');
+      const rect = canvas.getBoundingClientRect();
+      const [x, y] = window.emojiPoint;
+      return [rect.left + x * rect.width / canvas.width, rect.top + y * rect.height / canvas.height];
+    })()`);
+    assert.equal(await real.evaluate(`document.elementFromPoint(${x}, ${y})?.tagName`), 'CANVAS');
+    await real.call('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', clickCount: 1});
+    await real.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button: 'left', clickCount: 1});
+    await real.until("getSelection().toString() === ':maddyphone:'");
+    await real.evaluate(`window.drawnBitmapSizes.clear();
+      document.querySelector('.file-menu > summary').click();
+      document.querySelector('.recent-projects > summary').click();
+      Array.from(document.querySelectorAll('.recent-projects button')).find(button => button.title === ${JSON.stringify(stroll)}).click()`);
+    await real.until("Boolean(Array.from(document.querySelectorAll('.entry')).find(button => button.dataset.entryId === 'QTPIWISH_CELIATALK_A'))");
+    await select('QTPIWISH_CELIATALK_A');
+    await real.until("window.drawnBitmapSizes.has('160x160') && window.drawnBitmapSizes.has('1800x400')");
+    assert.equal(await real.evaluate("document.querySelector('.preview').textContent.includes('Unknown portrait: celia')"), false);
+    await real.evaluate("Array.from(document.querySelectorAll('button')).find(b=>b.innerText.trim()==='Visual').click()");
+    await real.evaluate(`document.querySelector('button[aria-label^="Edit CELIA"]').click()`);
+    await real.until("document.querySelector('.widget-portrait img')?.naturalWidth === 96");
+    console.log('Installed mod check passed: Vivid Abyss II’s heart emoji and Stroll’s Celia portrait and textbox rendered, and File → Open Recent switched projects.');
+  }
+  {
+    await stop();
+    const orderMod = join(root, 'Explorer Mod');
+    const orderFile = join(orderMod, 'Dialog', 'English.txt');
+    const pack = join(root, 'Dependency Pack');
+    await Promise.all([mkdir(join(orderMod, 'Dialog'), {recursive: true}), mkdir(join(pack, 'Dialog'), {recursive: true})]);
+    await Promise.all([
+      writeFile(join(pack, 'everest.yaml'), '- Name: ExplorerDependency\n  Version: 1.0.0\n'),
+      writeFile(join(pack, 'Dialog', 'English.txt'), 'DEP_HELLO=[MADELINE left normal]From a dependency.\nSHARED=Overridden.\n'),
+      writeFile(orderFile, '\uFEFF# start\r\nFIRST=One\r\n# gap\nSECOND=Two  \nSHARED=Three'),
+      writeFile(join(profile, 'editor-preferences.json'),
+        JSON.stringify({recent: [{content: resolve(content), mod: orderMod, extras: [pack]}], context: {}})),
+    ]);
+    const explorer = await launch('FIRST');
+    async function click(label, scope = 'button') {
+      const button = `Array.from(document.querySelectorAll(${JSON.stringify(scope)}))
+        .find(button => button.textContent.trim() === ${JSON.stringify(label)})`;
+      await explorer.until(`Boolean(${button})`);
+      await explorer.evaluate(`${button}.click()`);
+    }
+    async function changeExplorerField(selector, value) {
+      await explorer.evaluate(`(() => {
+        const field = document.querySelector(${JSON.stringify(selector)});
+        const prototype = field instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(prototype,'value').set.call(field, ${JSON.stringify(value)});
+        field.dispatchEvent(new Event(field instanceof HTMLSelectElement ? 'change' : 'input', {bubbles:true}));
+      })()`);
+    }
+    const order = ids => `[...document.querySelectorAll('.entry-list .entry-name')].map(row => row.textContent).join() === ${JSON.stringify(ids)}`;
+    await changeExplorerField('input[aria-label="Search dialogue IDs"]', 'SHARED');
+    await explorer.until(order('SHARED'));
+    assert.equal(await explorer.evaluate("document.querySelector('.entry-list .entry').draggable"), false);
+    await explorer.evaluate(`document.querySelector('button[aria-label="Locate Current Dialogue"]').click()`);
+    await explorer.until("document.activeElement.dataset.entryId === 'FIRST'");
+    await click('+ New ID');
+    await explorer.until(`Boolean(document.querySelector('input[aria-label="New dialogue ID"]'))`);
+    await changeExplorerField('input[aria-label="New dialogue ID"]', 'FRESH');
+    await click('Add', '.new-entry button');
+    await explorer.until(order('FIRST,FRESH,SECOND,SHARED'));
+
+    await explorer.call('Input.setInterceptDrags', {enabled: true});
+    const [x, y, targetY] = await explorer.evaluate(`(() => {
+      const from = document.querySelector('[data-entry-id="FRESH"]').getBoundingClientRect();
+      const to = document.querySelector('[data-entry-id="SECOND"]').getBoundingClientRect();
+      return [from.left + 24, from.top + from.height / 2, to.bottom - 4];
+    })()`);
+    await explorer.call('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', clickCount: 1});
+    await explorer.call('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y: y + 9, button: 'left', buttons: 1});
+    const drag = await explorer.capturedDrag();
+    for (const type of ['dragEnter', 'dragOver']) await explorer.call('Input.dispatchDragEvent', {type, x, y: targetY, data: drag});
+    await explorer.until("document.querySelector('[data-entry-id=SECOND]').dataset.drop === 'after'");
+    await explorer.call('Input.dispatchDragEvent', {type: 'drop', x, y: targetY, data: drag});
+    await explorer.call('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y: targetY, button: 'left', clickCount: 1});
+    await explorer.call('Input.setInterceptDrags', {enabled: false});
+    await explorer.until(order('FIRST,SECOND,FRESH,SHARED'));
+    await explorer.until("document.querySelector('.entry.selected').dataset.entryId === 'FRESH'");
+    async function fileAction(label) {
+      await explorer.evaluate("document.querySelector('.file-menu > summary').click()");
+      await click(label, '.file-dropdown button span');
+    }
+    await fileAction('Undo reorder');
+    await explorer.until(order('FIRST,FRESH,SECOND,SHARED'));
+    await fileAction('Redo reorder');
+    await explorer.until(order('FIRST,SECOND,FRESH,SHARED'));
+
+    await click('Anchor', '.toolbar-row button');
+    await changeExplorerField('.command-picker select', 'top');
+    await click('Insert', '.command-picker button');
+    await explorer.until("document.querySelector('.cm-content').textContent.includes('{anchor top}')");
+    await click('Visual', '.toolbar-row button');
+    await explorer.evaluate("document.querySelector('button[aria-label^=\"Edit Anchor\"]').click()");
+    await explorer.until("Boolean(document.querySelector('.widget-popover select'))");
+    await changeExplorerField('.widget-popover select', 'middle');
+    await click('Apply', '.widget-popover button');
+    await explorer.until("Boolean(document.querySelector('.command-widget[title^=\"{anchor middle}\"]'))");
+    await explorer.evaluate(`(() => {
+      const view = document.querySelector('.cm-content').cmTile.root.view;
+      view.dispatch({selection: {anchor: view.state.doc.length}});
+      view.focus();
+    })()`);
+    await click('Reference', '.toolbar-row button');
+    await explorer.until(`document.querySelector('.reference-picker').open && [...document.querySelectorAll('.reference-source')].some(item => item.textContent === 'Celeste')`);
+    await changeExplorerField('.reference-picker input[type=search]', 'SHARED');
+    await explorer.until("document.querySelectorAll('[data-reference-id=SHARED]').length === 1");
+    assert.equal(await explorer.evaluate("document.querySelector('[data-reference-id=SHARED] .reference-source').textContent"), 'Explorer Mod');
+    const dependency = await explorer.evaluate(`Array.from(document.querySelectorAll('.reference-picker select option')).find(item => item.textContent === 'ExplorerDependency').value`);
+    await changeExplorerField('.reference-picker input[type=search]', '');
+    await changeExplorerField('.reference-picker select', dependency);
+    await explorer.until("document.querySelectorAll('.reference-result').length === 1");
+    assert.equal(await explorer.evaluate("document.querySelector('.reference-result').dataset.referenceId"), 'DEP_HELLO');
+    const hover = await explorer.evaluate(`(() => {
+      const r = document.querySelector('.reference-result').getBoundingClientRect();
+      return {x: r.left + r.width / 4, y: r.top + r.height / 2};
+    })()`);
+    assert.equal(await explorer.evaluate(`document.elementFromPoint(${hover.x}, ${hover.y})?.closest('.reference-result')?.dataset.referenceId`), 'DEP_HELLO');
+    await explorer.call('Input.dispatchMouseEvent', {type: 'mouseMoved', x: hover.x + 2, y: hover.y, button: 'none'});
+    await explorer.call('Input.dispatchMouseEvent', {type: 'mouseMoved', ...hover, button: 'none'});
+    await explorer.until("document.querySelector('.reference-caption span')?.textContent === 'DEP_HELLO' && !document.querySelector('.reference-stage canvas').hidden");
+    const referenceImage = "document.querySelector('.reference-stage canvas').toDataURL()";
+    const rendered = await explorer.evaluate(referenceImage);
+    await wait(250);
+    assert.equal(await explorer.evaluate(referenceImage), rendered);
+    await explorer.evaluate("document.querySelector('.reference-result').click()");
+    await click('Insert', '.reference-picker button');
+    await explorer.until("Boolean(document.querySelector('button[aria-label=\"Edit Reference DEP_HELLO\"]') || document.querySelector('.command-widget[title=\"{+DEP_HELLO}\"]'))");
+    await explorer.evaluate("document.querySelector('.command-widget[title=\"{+DEP_HELLO}\"] .command-menu').click()");
+    await explorer.until("document.querySelector('.reference-picker')?.open");
+    await changeExplorerField('.reference-picker input[type=search]', 'SHARED');
+    await explorer.until("document.querySelectorAll('.reference-result').length === 1");
+    await explorer.evaluate("document.querySelector('.reference-result').click()");
+    await click('Apply', '.reference-picker button');
+    await explorer.until("Boolean(document.querySelector('.command-widget[title=\"{+SHARED}\"]'))");
+    await explorer.evaluate("document.querySelector('.file-menu > summary').click(); document.querySelector('.save-button').click()");
+    await explorer.until("document.querySelector('.statusbar').textContent.includes('Saved')");
+    assert.equal(await readFile(orderFile,'utf8'), '\uFEFF# start\r\nFIRST=One\r\nSECOND=Two  \r\n# gap\nFRESH={anchor middle}{+SHARED}\nSHARED=Three');
+    await stop();
+    const ordered = await launch('FIRST');
+    await ordered.until(order('FIRST,SECOND,FRESH,SHARED'));
+    console.log('Explorer, anchor, and reference picker passed in Electron.');
   }
   assert.deepEqual(uncaught, []);
   console.log('Electron smoke passed on ' + process.platform + '/' + process.arch + ': mod opened, portrait and glyphs drawn, ' +

@@ -1,10 +1,12 @@
 import {ChangeSet} from '@codemirror/state';
+import {recordTiming} from '../core/performance.ts';
 import {readLanguage} from '../core/dialogue.ts';
 import {DialogueDocument, entryPattern} from '../core/document.ts';
-import type {TextEdit} from '../core/document.ts';
+import type {Entry, TextEdit} from '../core/document.ts';
 import type {LanguageFiles} from '../shared.ts';
 
 const metadata = new Set(['language', 'icon', 'order', 'font', 'split_regex', 'commas', 'periods', 'begin']);
+export type ReferenceEntry = {id: string; sourceId: string; label: string};
 const newline = /\r\n|\r|\n/g;
 
 export function mapEntry(raw: string) {
@@ -44,6 +46,28 @@ export class LanguageSession {
   vanilla?: DialogueDocument;
   dependencies: DialogueDocument[] = [];
   resourceNotes: string[] = [];
+  private baseLanguage?: ReturnType<typeof readLanguage>;
+  private baseHeader?: ReturnType<typeof readLanguage>;
+  private languages = new WeakMap<DialogueDocument, ReturnType<typeof readLanguage>>();
+  private readonly listeners = new Set<() => void>();
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {this.listeners.delete(listener);};
+  };
+  snapshot = () => this.document;
+
+  private updateDocument(document: DialogueDocument) {
+    if (this.document === document) return;
+    this.document = document;
+    for (const notify of this.listeners) notify();
+  }
+
+  private lastProjection?: {document: DialogueDocument; key: string; value: ReturnType<typeof mapEntry> & {from: number; to: number; raw: string}};
+  private ids?: readonly string[];
+  private sortable?: string[];
+  private dirtyEntries = new Map<string, boolean>();
+  private referenceLists = new WeakMap<ReturnType<typeof readLanguage>['definitions'], {label: string; entries: ReferenceEntry[]}>();
+  private referenceLabels = new Map<string, string>();
   revision: string;
   structureVersion = 0;
   readonly ranges = new Map<string, {from: number; to: number}>();
@@ -57,24 +81,43 @@ export class LanguageSession {
   replaceResources(files: LanguageFiles) {
     this.vanilla = files.vanilla && DialogueDocument.fromBytes(files.vanillaId, files.vanilla);
     this.resourceNotes = [...(files.resourceNotes ?? [])];
+    this.referenceLabels = new Map((files.dependencies ?? []).map(file => [file.sourceId, file.label ?? file.sourceId]));
     this.dependencies = (files.dependencies ?? []).flatMap(file => {
       try {return [DialogueDocument.fromBytes(file.sourceId, file.bytes)];}
       catch {this.resourceNotes.push('Cannot decode ' + file.sourceId); return [];}
     });
-  }
-
-  language(snapshot = this.document) {
     let base = this.vanilla && readLanguage(this.vanilla);
     let header = base;
     for (const dependency of this.dependencies) {
       base = readLanguage(dependency, base);
       if (!header && dependency.getEntry('LANGUAGE')) header = base;
     }
-    const merged = readLanguage(snapshot, base);
-    // Everest retains the established header when merging entries for an existing language.
-    if (!header) return merged;
-    const {id, face, size, split, commas, periods} = header;
-    return {...merged, id, face, size, split, commas, periods};
+    this.baseLanguage = base;
+    this.baseHeader = header;
+    this.languages = new WeakMap();
+    this.referenceLists = new WeakMap();
+  }
+
+  language(snapshot = this.document) {
+    const start = performance.now();
+    const cached = this.languages.get(snapshot);
+    if (cached) {recordTiming('language', performance.now() - start); return cached;}
+    const language = readLanguage(snapshot, this.baseLanguage, this.baseHeader);
+    this.languages.set(snapshot, language);
+    recordTiming('language', performance.now() - start);
+    return language;
+  }
+
+  references(language: ReturnType<typeof readLanguage>, activeLabel: string): ReferenceEntry[] {
+    const cached = this.referenceLists.get(language.definitions);
+    if (cached?.label === activeLabel) return cached.entries;
+    const entries = [...language.definitions.values()].filter(entry => !metadata.has(entry.id.toLowerCase())).map(entry => ({
+      ...entry,
+      label: entry.sourceId === this.document.sourceId ? activeLabel
+        : this.referenceLabels.get(entry.sourceId) ?? 'Celeste',
+    })).sort((a, b) => a.id.localeCompare(b.id, undefined, {sensitivity: 'base'}));
+    this.referenceLists.set(language.definitions, {label: activeLabel, entries});
+    return entries;
   }
 
   get dirty() { return this.document.text !== this.saved.text; }
@@ -83,16 +126,34 @@ export class LanguageSession {
     return this.document.entries.filter(entry => !metadata.has(entry.id.toLowerCase()) && this.document.getEntry(entry.id) === entry);
   }
 
+  entryIds() {
+    return this.ids ??= this.entries().map(entry => entry.id);
+  }
+
   entryDirty(id: string) {
-    return this.document.entryText(id) !== this.saved.entryText(id) ||
-      (this.ranges.has(id.toLowerCase()) && this.projection(id).raw !== this.saved.entryText(id));
+    const key = id.toLowerCase();
+    const previous = this.dirtyEntries.get(key);
+    if (previous !== undefined) return previous;
+    const span = this.ranges.get(key) ?? this.document.getEntry(id)?.body;
+    const dirty = (span && this.document.text.slice(span.from, span.to)) !== this.saved.entryText(id);
+    this.dirtyEntries.set(key, dirty);
+    return dirty;
+  }
+
+  private resetStructure() {
+    this.ids = this.sortable = undefined;
+    this.dirtyEntries.clear();
   }
 
   projection(id: string) {
-    const range = this.ranges.get(id.toLowerCase()) ?? this.document.getEntry(id)?.body;
+    const key = id.toLowerCase();
+    if (this.lastProjection?.document === this.document && this.lastProjection.key === key) return this.lastProjection.value;
+    const range = this.ranges.get(key) ?? this.document.getEntry(id)?.body;
     if (!range) throw new Error('Dialogue ID is no longer available.');
     const raw = this.document.text.slice(range.from, range.to);
-    return {...mapEntry(raw), from: range.from, to: range.to, raw};
+    const value = {...mapEntry(raw), from: range.from, to: range.to, raw};
+    this.lastProjection = {document: this.document, key, value};
+    return value;
   }
 
   edit(id: string, edits: TextEdit[], expected: string) {
@@ -109,7 +170,9 @@ export class LanguageSession {
       return {from: end.from + end.offsets[edit.from], to: end.from + end.offsets[edit.to],
         text: edit.text.replace(/\n/g, () => consumed[index++]?.raw ?? nearby)};
     });
-    const document = this.document.editText(changes);
+    const started = performance.now();
+    const document = this.document.editText(changes, id);
+    recordTiming('document edit', performance.now() - started);
     const difference = document.text.length - this.document.text.length;
     const key = id.toLowerCase();
     for (const [other, span] of this.ranges) {
@@ -118,7 +181,8 @@ export class LanguageSession {
       }
     }
     this.ranges.set(key, {from: end.from, to: end.to + difference});
-    this.document = document;
+    this.dirtyEntries.delete(key);
+    this.updateDocument(document);
   }
 
   applyStructure(document: DialogueDocument, edits: readonly TextEdit[], rename?: {from: string; to: string}) {
@@ -129,21 +193,87 @@ export class LanguageSession {
       const next = key === rename?.from.toLowerCase() ? rename.to.toLowerCase() : key;
       this.ranges.set(next, {from: changes.mapPos(range.from, -1), to: changes.mapPos(range.to, 1)});
     }
-    this.document = document;
     this.structureVersion++;
+    this.resetStructure();
+    this.updateDocument(document);
   }
 
-  add(id: string) {
+  private block(entry: Entry) {
+    const {text} = this.document;
+    const from = Math.max(text.lastIndexOf('\n', entry.key.from - 1), text.lastIndexOf('\r', entry.key.from - 1)) + 1;
+    const bodyEnd = Math.max(entry.body.to, this.ranges.get(entry.id.toLowerCase())?.to ?? 0);
+    const remainder = /[^\r\n]*/.exec(text.slice(bodyEnd))![0];
+    return {from, to: bodyEnd + remainder.length};
+  }
+
+  add(id: string, after?: string) {
     validateNewId(id);
     if (this.document.getEntry(id)) throw new Error('That dialogue ID already exists or is reserved.');
     const text = this.document.text;
     const lineBreak = text.match(newline)?.[0] ?? '\n';
+    const entry = after && this.document.getEntry(after);
+    this.resetStructure();
+    if (entry) {
+      const {to} = this.block(entry);
+      const separator = /^(?:\r\n|\n|\r)/.exec(text.slice(to))?.[0] ?? lineBreak;
+      const insert = separator + id + '=' + (to === text.length ? separator : '');
+      const next = this.document.editText([{from: to, to, text: insert}]);
+      for (const [key, range] of this.ranges) {
+        if (range.from >= to && key !== after.toLowerCase()) {
+          this.ranges.set(key, {from: range.from + insert.length, to: range.to + insert.length});
+        }
+      }
+      this.updateDocument(next);
+      return;
+    }
     const prefix = !text || /[\r\n]$/.test(text) ? '' : lineBreak;
-    this.document = this.document.editText([{from: text.length, to: text.length, text: prefix + id + '=' + lineBreak}]);
+    this.updateDocument(this.document.editText([{from: text.length, to: text.length, text: prefix + id + '=' + lineBreak}]));
+  }
+
+  reorderableIds() {
+    if (this.sortable) return this.sortable;
+    const counts = new Map<string, number>();
+    for (const entry of this.document.entries) {
+      const key = entry.id.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return this.sortable = this.document.entries.map(entry => entry.id.toLowerCase())
+      .filter(key => counts.get(key) === 1 && !metadata.has(key));
+  }
+
+  reorder(ids: readonly string[]) {
+    const members = new Set(ids);
+    const current = this.reorderableIds().filter(id => members.has(id));
+    if (current.length !== ids.length) throw new Error('The dialogues to reorder are no longer available.');
+    if (current.every((id, index) => id === ids[index])) return;
+    const movedIds = new Set(current.filter((id, index) => id !== ids[index]));
+    const blocks = new Map(this.document.entries.flatMap(entry => {
+      const key = entry.id.toLowerCase();
+      return movedIds.has(key) ? [[key, this.block(entry)] as const] : [];
+    }));
+    let delta = 0;
+    const offsets = new Map<string, number>();
+    const edits = current.flatMap((id, index) => {
+      if (id === ids[index]) return [];
+      const destination = blocks.get(id)!;
+      const moved = blocks.get(ids[index])!;
+      const text = this.document.text.slice(moved.from, moved.to);
+      offsets.set(ids[index], destination.from + delta - moved.from);
+      delta += text.length - (destination.to - destination.from);
+      return [{...destination, text, delta}];
+    });
+    const document = this.document.editText(edits);
+    for (const [key, range] of this.ranges) {
+      const offset = offsets.get(key) ?? edits.findLast(edit => edit.to <= range.from)?.delta ?? 0;
+      this.ranges.set(key, {from: range.from + offset, to: range.to + offset});
+    }
+    this.resetStructure();
+    this.updateDocument(document);
   }
 
   markSaved(snapshot: DialogueDocument, revision: string) {
     this.saved = snapshot;
+    this.dirtyEntries.clear();
     this.revision = revision;
   }
 }

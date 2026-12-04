@@ -73,7 +73,9 @@ test('ZIP dependency resources are read lazily by indexed paths and editable dia
       ['Effects/Source\\Common.fxh','unrelated Windows-style member'],
       ['everest.yaml','- Name: InternalName\n  Version: 1.3\n  Dependencies: [{Name: Transitive}]'],
       ['Dialog/English.txt','DEPENDENCY={+NESTED}\nSHARED=zip\nFONT=Unknown,64\n'], ['Dialog/Fonts/Custom.fnt','font XML'],
-      ['Graphics/Portraits.xml','<Sprites/>'], [portrait.replaceAll('/', '\\'),'original dependency pixels'],
+      ['Graphics/Portraits.xml','<Sprites/>'],
+      ['Graphics/Maps/Nested/Portraits.xml','<Sprites/>'],
+      ['Graphics/Atlases/Gui/emoji/phone.png','emoji bytes'], [portrait.replaceAll('/', '\\'),'original dependency pixels'],
       ['Graphics/Atlases/Portraits/custom/../../../../Dialog/English.txt','unsafe alias'],
       ['Graphics/Atlases/Portraits/textbox/custom.png','box'], ['unrelated.dll','unread'],
     ])),
@@ -100,6 +102,13 @@ test('ZIP dependency resources are read lazily by indexed paths and editable dia
   const project = await openProject({content, mod, extras:[extra]});
   assert.deepEqual(project.info.languages, ['English.txt']);
   assert.equal(project.info.manifest.layers[1].portraitXml, true);
+  assert.deepEqual(project.info.manifest.layers[1].portraitDefinitions, ['Graphics/Maps/Nested/Portraits.xml']);
+  assert.deepEqual(project.info.manifest.layers[1].emojis, ['phone.png']);
+  assert.equal(Buffer.from(await project.readAsset('/layers/1/portrait-definitions/Graphics/Maps/Nested/Portraits.xml')).toString(), '<Sprites/>');
+  assert.equal(Buffer.from(await project.readAsset('/layers/1/emoji/phone.png')).toString(), 'emoji bytes');
+  assert.equal(await project.readAsset('/layers/1/emoji/../portraits.xml'), undefined);
+  await assert.rejects(openProject({content, mod: join(folder, 'Mods', 'filename-unrelated.zip')}), /Select a folder/);
+  await assert.rejects(openProject({content, mod: join(folder, 'Mods')}), /Choose an unpacked mod folder/);
   assert.deepEqual(project.info.manifest.layers[1].fonts, ['Custom.fnt']);
   assert.equal(Buffer.from(await project.readAsset('/layers/1/portraits/custom/normal00.png')).toString(), 'original dependency pixels');
   assert.equal(Buffer.from(await project.readAsset('/layers/2/portraits/custom/normal00.png')).toString(), 'newest pixels');

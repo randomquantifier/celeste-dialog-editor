@@ -1,5 +1,5 @@
 import {DialogueDocument, entryPattern, sourceLines} from './document.ts';
-import type {SourceSpan} from './document.ts';
+import type {Entry, SourceSpan} from './document.ts';
 
 export type Expansion = {kind: 'insert' | 'runtime'; name: string; source: SourceSpan};
 export type Origin = {source: SourceSpan; via: readonly Expansion[]; sourceLineBreak?: boolean};
@@ -7,7 +7,9 @@ type MappedText = {text: string; origins: Origin[]};
 
 export type Language = {
   id: string; face: string; size: number; split: RegExp; commas: string; periods: string;
-  entries: Map<string, string>; mappedEntries: Map<string, MappedText>;
+  entries: {readonly size: number; has(id: string): boolean; get(id: string): string | undefined; keys(): IterableIterator<string>};
+  definitions: ReadonlyMap<string, {id: string; sourceId: string}>;
+  mappedEntry(id: string): MappedText | undefined;
 };
 
 const emptyText = (): MappedText => ({text: '', origins: []});
@@ -41,77 +43,109 @@ function replaceMapped(value: MappedText, pattern: RegExp, replace: (match: RegE
     offset = match.index + match[0].length;
     append(output, replace(match, extent(value, match.index, offset)));
   }
+  if (!offset) return value;
   append(output, portion(value, offset, value.text.length));
   return output;
 }
 
-export function readLanguage(source: string | DialogueDocument, base?: Language): Language {
-  const document = typeof source === 'string' ? DialogueDocument.fromText('dialogue', source) : source;
-  const language: Language = {
-    id: 'english', face: 'Renogare', size: 64, split: /(\s|\{|\})/,
-    commas: ',', periods: '.!?', ...base,
-    entries: new Map(base?.entries), mappedEntries: new Map(base?.mappedEntries),
-  };
-  let key = '';
-  let entry = emptyText();
+const languageHeaders = new Set(['language', 'font', 'split_regex', 'commas', 'periods', 'icon', 'order']);
+const direct: readonly Expansion[] = [];
+
+function mappedLine(sourceId: string, text: string, start: number): MappedText {
+  const raw = {text, origins: Array.from({length: text.length}, (_, index) => ({
+    source: {sourceId, from: start + index, to: start + index + 1}, via: direct,
+  }))};
+  const portraits = text.includes('[') ? replaceMapped(raw, /\[([^\[\\]*(?:\\.[^\]\\]*)*)\]/g,
+    (match, origin) => repeated('{portrait ' + match[1] + '}', origin)) : raw;
+  return text.includes('\\#') ? replaceMapped(portraits, /\\#/g, (_, origin) => repeated('#', origin)) : portraits;
+}
+
+function readMappedEntry(document: DialogueDocument, entry: Entry): MappedText {
+  const {from, to} = entry.body;
+  const output = emptyText();
   let previous = emptyText();
-  const flush = () => {
-    if (key) {
-      language.entries.set(key, entry.text);
-      language.mappedEntries.set(key, entry);
+  let previousIsCommandLine = false;
+  for (const raw of sourceLines(document.text.slice(from, to))) {
+    const text = raw.text.trim();
+    if (!text || (raw.from > 0 && text.startsWith('#'))) continue;
+    const start = from + raw.from + raw.text.length - raw.text.trimStart().length;
+    const line = mappedLine(document.sourceId, text, start);
+    if (output.text && !/\{(?:n|break)\}$/.test(output.text) && !previousIsCommandLine) {
+      const prior = previous.origins.at(-1)!.source;
+      const next = line.origins[0].source;
+      append(output, repeated('{break}', {source: {...prior, from: prior.to, to: next.from}, via: direct, sourceLineBreak: true}));
     }
-  };
-  const via: Expansion[] = [];
-  for (const raw of sourceLines(document.text)) {
-    const trimmed = raw.text.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const start = raw.from + raw.text.length - raw.text.trimStart().length;
-    const original = {text: trimmed, origins: Array.from({length: trimmed.length}, (_, index) => ({
-      source: {sourceId: document.sourceId, from: start + index, to: start + index + 1}, via,
-    }))};
-    const portraits = replaceMapped(original, /\[([^\[\\]*(?:\\.[^\]\\]*)*)\]/g,
-      (match, origin) => repeated('{portrait ' + match[1] + '}', origin));
-    const line = replaceMapped(portraits, /\\#/g, (_, origin) => repeated('#', origin));
-    const assignment = entryPattern.exec(line.text);
-    if (assignment) {
-      flush();
-      key = assignment[1].toLowerCase();
-      const value = assignment[2].trim();
-      const from = line.text.length - value.length;
-      entry = portion(line, from, line.text.length);
-      switch (key) {
-        case 'language': language.id = value.split(',')[0]; break;
-        case 'font': {
-          const [face, size] = value.split(',');
-          language.face = face.trim();
-          language.size = Number(size);
-          break;
-        }
-        case 'split_regex': language.split = new RegExp(value); break;
-        case 'commas': language.commas = value; break;
-        case 'periods': language.periods = value; break;
-        case 'icon': case 'order': break;
-        default: previous = line; continue;
-      }
-      key = '';
-      entry = emptyText();
-    } else if (key) {
-      if (entry.text && !/\{(?:n|break)\}$/.test(entry.text) && !/^(?:\{[^}]*\}\s*)*$/.test(previous.text)) {
-        const prior = previous.origins.at(-1)!.source;
-        const next = line.origins[0].source;
-        append(entry, repeated('{break}', {source: {...prior, from: prior.to, to: next.from}, via, sourceLineBreak: true}));
-      }
-      append(entry, line);
-    }
+    append(output, line);
     previous = line;
+    // The game checks the whole header line, including ID=, for command-only lines.
+    previousIsCommandLine = raw.from > 0 && /^(?:\{[^}]*\}\s*)*$/.test(line.text);
   }
-  flush();
-  return language;
+  return output;
+}
+
+type Definitions = Language['definitions'];
+const noDefinitions: Definitions = new Map();
+const catalogs = new WeakMap<object, WeakMap<Definitions, Definitions>>();
+
+function definitionsFor(document: DialogueDocument, base: Definitions) {
+  let merged = catalogs.get(document.catalogKey);
+  if (!merged) catalogs.set(document.catalogKey, merged = new WeakMap());
+  let definitions = merged.get(base);
+  if (!definitions) {
+    const next = new Map(base);
+    for (const entry of document.entries) {
+      const key = entry.id.toLowerCase();
+      if (!languageHeaders.has(key)) next.set(key, {id: entry.id, sourceId: document.sourceId});
+    }
+    merged.set(base, definitions = next);
+  }
+  return definitions;
+}
+
+export function readLanguage(source: string | DialogueDocument, base?: Language, header?: Language): Language {
+  const document = typeof source === 'string' ? DialogueDocument.fromText('dialogue', source) : source;
+  const definitions = definitionsFor(document, base?.definitions ?? noDefinitions);
+  const mapped = new Map<string, MappedText>();
+  const metadata = {id: base?.id ?? 'english', face: base?.face ?? 'Renogare', size: base?.size ?? 64,
+    split: base?.split ?? /(\s|\{|\})/, commas: base?.commas ?? ',', periods: base?.periods ?? '.!?'};
+  if (!header) for (const key of languageHeaders) {
+    const entry = document.getEntry(key);
+    if (!entry) continue;
+    const value = mappedLine(document.sourceId, document.text.slice(entry.body.from, entry.body.to).split(/[\r\n]/, 1)[0].trim(), entry.body.from).text;
+    switch (key) {
+      case 'language': metadata.id = value.split(',')[0]; break;
+      case 'font': {
+        const [face, size] = value.split(',');
+        metadata.face = face.trim();
+        metadata.size = Number(size);
+        break;
+      }
+      case 'split_regex': metadata.split = new RegExp(value); break;
+      case 'commas': metadata.commas = value; break;
+      case 'periods': metadata.periods = value; break;
+    }
+  }
+  function mappedEntry(id: string) {
+    const entry = languageHeaders.has(id) ? undefined : document.getEntry(id);
+    if (!entry) return base?.mappedEntry(id);
+    const existing = mapped.get(id);
+    if (existing) return existing;
+    // Large project catalogs are cheap. Only requested dialogue gets per-character origins.
+    if (mapped.size >= 96) mapped.delete(mapped.keys().next().value!);
+    const result = readMappedEntry(document, entry);
+    mapped.set(id, result);
+    return result;
+  }
+  const {id, face, size, split, commas, periods} = header ?? metadata;
+  return {id, face, size, split, commas, periods, definitions, mappedEntry, entries: {
+    get size() {return definitions.size;},
+    has: key => definitions.has(key), get: key => mappedEntry(key)?.text, keys: () => definitions.keys(),
+  }};
 }
 
 function expandEntry(language: Language, id: string, diagnostics: Set<string>): MappedText {
   function expand(key: string, parents: string[], via: readonly Expansion[]): MappedText {
-    const entry = language.mappedEntries.get(key);
+    const entry = language.mappedEntry(key);
     if (parents.includes(key) || parents.length >= 64 || !entry) {
       diagnostics.add('Unresolved or recursive insert: ' + key);
       const source = via.at(-1)?.source;
@@ -250,7 +284,9 @@ export function selectFont(fonts: Font[], face: string, size: number): Font {
 
 export type Portrait = {sprite: string; expression: string; right: boolean; flip: boolean; upsideDown: boolean};
 type Pose = {seed: number; portrait: Portrait | null; since: number; beginUntil: number; talking: boolean; animationSince: number};
+export type Emoji = {width: number; height: number};
 export type Glyph = {
+  emoji?: string;
   index: number; origin: Origin; character: string; metric: Metric; x: number; y: number; at: number;
   color: string; scale: number; wave: boolean; shake: boolean; impact: boolean;
 };
@@ -261,9 +297,36 @@ export type SourcePosition = PlaybackPosition & {origin: Origin};
 export type Score = {pages: Page[]; sourcePositions: SourcePosition[]; diagnostics: Set<string>; padding: number; maxWidth: number; slotHeight: number};
 
 export function compile(language: Language, id: string, font: Font,
-  beginDuration: (portrait: Portrait) => number = () => 0, context: PreviewContext = {}): Score {
+  beginDuration: (portrait: Portrait) => number = () => 0, context: PreviewContext = {}, emojiFor?: (name: string) => Emoji | undefined): Score {
   const diagnostics = new Set<string>();
-  const source = expandEntry(language, id, diagnostics);
+  const expanded = expandEntry(language, id, diagnostics);
+  const emojis = new Map<number, {name: string; metric: Metric}>();
+  const emojiIds = new Map<string, number>();
+  let nextEmoji = 0xe000;
+  function substituteEmojis(input: MappedText) {
+    if (!emojiFor) return input;
+    return replaceMapped(input, /\{[^}]*\}|:([^:\s{}]+):/g, (match, origin) => {
+      const name = match[1];
+      const image = name && emojiFor(name);
+      if (!image) return portion(input, match.index, match.index + match[0].length);
+      let id = emojiIds.get(name);
+      if (id === undefined) {
+        while (nextEmoji <= 0xf8ff && (font.glyphs.has(nextEmoji) || expanded.text.includes(String.fromCharCode(nextEmoji)))) nextEmoji++;
+        if (nextEmoji > 0xf8ff) return portion(input, match.index, match.index + match[0].length);
+        id = nextEmoji++;
+        // Fit oversized GUI art inside a dialogue line.
+        const scale = Math.min(1, font.lineHeight / image.height);
+        const width = image.width * scale;
+        const height = image.height * scale;
+        emojis.set(id, {name, metric: {id, page: 0, x: 0, y: 0, width, height,
+          dx: 0, dy: (font.lineHeight - height) / 2, advance: width, kerning: new Map()}});
+        emojiIds.set(name, id);
+      }
+      return repeated(String.fromCharCode(id), origin);
+    });
+  }
+  const source = substituteEmojis(expanded);
+  const metricFor = (id: number) => emojis.get(id)?.metric ?? font.glyphs.get(id);
   const parts = splitOffsets(source.text, language.split);
   const savedata = resolveSavedata(language, font, context, diagnostics);
   const sourcePositions: SourcePosition[] = [];
@@ -339,14 +402,14 @@ export function compile(language: Language, id: string, font: Font,
   function addWord(word: string, origins: Origin[]) {
     let width = 0;
     for (let i = 0; i < word.length; i++) {
-      const metric = font.glyphs.get(word.charCodeAt(i));
+      const metric = metricFor(word.charCodeAt(i));
       if (metric) width += metric.advance + (metric.kerning.get(word.charCodeAt(i + 1)) ?? 0);
     }
     if (x + Math.max(0, width) * scale > maxWidth && origins[0]) newLine(origins[0]);
     for (let i = 0; i < word.length; i++) {
       const character = word[i];
       if ((!x && character === ' ') || character === '\\') continue;
-      const metric = font.glyphs.get(word.charCodeAt(i));
+      const metric = metricFor(word.charCodeAt(i));
       if (!metric) {
         diagnostics.add('Missing glyph U+' + word.charCodeAt(i).toString(16).toUpperCase().padStart(4, '0'));
         continue;
@@ -354,7 +417,7 @@ export function compile(language: Language, id: string, font: Font,
       const punctuation = language.commas.includes(character) ? 0.15 : language.periods.includes(character) ? 0.3 : 0;
       if (!punctuation) talk(true);
       const origin = origins[i];
-      page.glyphs.push({index: index++, origin, character, metric, x, y, at: time, color, scale, wave, shake, impact});
+      page.glyphs.push({index: index++, origin, character, metric, emoji: emojis.get(metric.id)?.name, x, y, at: time, color, scale, wave, shake, impact});
       sourcePositions.push({page: pages.length - 1, time, glyph: page.glyphs.length - 1, origin});
       lineScale = Math.max(lineScale, scale);
       lineEnd = x + metric.advance * scale;
@@ -449,10 +512,11 @@ export function compile(language: Language, id: string, font: Font,
         }
         const via: Expansion[] = [...origin.via, {kind: 'runtime', name, source: origin.source}];
         const initialPosition = sourcePositions.length;
-        addWord(value.text, Array.from({length: value.text.length}, (_, index) => ({
+        const runtime = substituteEmojis({text: value.text, origins: Array.from({length: value.text.length}, (_, index) => ({
           source: value.origins[index]?.source ?? origin.source,
           via: [...via, ...(value.origins[index]?.via ?? [])],
-        })));
+        }))});
+        addWord(runtime.text, runtime.origins);
         if (initialPosition === sourcePositions.length) sourcePositions.push({page: pages.length - 1, time, origin});
         break;
       }
@@ -486,15 +550,16 @@ export function positionsAtSource(score: Score, sourceId: string, offset: number
 }
 
 export function positionAtSource(score: Score, sourceId: string, offset: number): SourcePosition | undefined {
-  const exact = positionsAtSource(score, sourceId, offset)[0];
-  if (exact) return exact;
   let after: SourcePosition | undefined;
   let before: SourcePosition | undefined;
   let afterOffset = Infinity;
   let beforeOffset = -Infinity;
   for (const position of score.sourcePositions) {
-    for (const span of [position.origin.source, ...position.origin.via.map(expansion => expansion.source)]) {
+    const {source, via} = position.origin;
+    for (let index = -1; index < via.length; index++) {
+      const span = index === -1 ? source : via[index].source;
       if (span.sourceId !== sourceId) continue;
+      if (span.from <= offset && offset < span.to) return position;
       if (span.from >= offset && span.from < afterOffset) {
         after = position;
         afterOffset = span.from;

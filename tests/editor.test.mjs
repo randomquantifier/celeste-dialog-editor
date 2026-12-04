@@ -1,9 +1,11 @@
+import {createPreview} from '../src/core/engine.ts';
 import assert from 'node:assert/strict';
 import {mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {openProject} from '../src/main/project.ts';
+import {rowHeight, rowTop, rowWindow} from '../src/renderer/virtual-rows.ts';
 import {LanguageSession, mapEntry} from '../src/renderer/session.ts';
 import {compile, originAtGlyph, positionAtSource, readFont, readLanguage} from '../src/core/dialogue.ts';
 
@@ -34,6 +36,52 @@ test('switching IDs retains edited buffers, trailing whitespace, and both origin
   assert.ok(session.entryDirty('NEW_ID'));
   assert.equal(session.document.entryText('NEW_ID'), '');
   assert.throws(() => session.add('new_id'), /already exists/);
+});
+
+test('reordering keeps entry buffers, comments at their original gaps, BOM, and mixed newline sequences', () => {
+  const bytes = Buffer.from('\uFEFF# Header\r\nFONT=Renogare,64\r\n A=One  \r\n  # inside A\r  {unknown}two\n# gap\r\nB=Second');
+  const session = new LanguageSession({sourceId: 'mod/English', bytes, revision: 'v'});
+  const before = session.reorderableIds();
+  const raw = session.projection('B').text;
+  session.edit('B', [{from: raw.length, to: raw.length, text: '  '}], raw + '  ');
+  const original = session.document.toBytes();
+  session.reorder(['b', 'a']);
+  assert.deepEqual(session.entries().map(entry => entry.id), ['B', 'A']);
+  assert.equal(session.document.text, '# Header\r\nFONT=Renogare,64\r\nB=Second  \n# gap\r\n A=One  \r\n  # inside A\r  {unknown}two');
+  assert.equal(session.projection('B').text, 'Second  ');
+  session.reorder(before);
+  assert.deepEqual(session.document.toBytes(), original);
+  session.reorder(['b', 'a']);
+  session.edit('B', [{from: 0, to: 6, text: 'Draft'}], 'Draft  ');
+  session.reorder(before);
+  assert.equal(session.projection('B').text, 'Draft  ');
+  assert.ok(session.dirty);
+});
+
+test('inserting after the selected ID preserves existing separation and open draft offsets', () => {
+  const bytes = Buffer.from('A=One\r\n# comment\nB=Two\nB=Effective\r\nC=Three');
+  const session = new LanguageSession({sourceId: 'mod/English', bytes, revision: 'v'});
+  session.edit('C', [{from: 5, to: 5, text: '  '}], 'Three  ');
+  assert.deepEqual(session.reorderableIds(), ['a', 'c']);
+  session.add('MIDDLE', 'A');
+  assert.equal(session.document.text, 'A=One\r\nMIDDLE=\r\n# comment\nB=Two\nB=Effective\r\nC=Three  ');
+  assert.equal(session.projection('C').text, 'Three  ');
+  session.add('LAST', 'C');
+  assert.equal(session.document.text.slice(-18), 'C=Three  \r\nLAST=\r\n');
+  assert.equal(session.projection('C').text, 'Three  ');
+  assert.throws(() => session.reorder(['a', 'b']), /no longer available/);
+});
+
+test('reference catalog reports the winning resource, including empty overrides and authored casing', () => {
+  const mod = {sourceId: 'mod', bytes: Buffer.from('Zed=Local\nSHARED=\n'), revision: 'v'};
+  const session = new LanguageSession({...mod, vanillaId: 'vanilla', vanilla: Buffer.from('Base=Base\nshared=Base\ndep_ONLY=Base\n'),
+    dependencies: [{sourceId: 'dep', label: 'Required Pack', bytes: Buffer.from('DEP_only=Dependency\nShared=Dependency\n')}]});
+  assert.deepEqual(session.references(session.language(), 'Active Mod'), [
+    {id: 'Base', sourceId: 'vanilla', label: 'Celeste'},
+    {id: 'DEP_only', sourceId: 'dep', label: 'Required Pack'},
+    {id: 'SHARED', sourceId: 'mod', label: 'Active Mod'},
+    {id: 'Zed', sourceId: 'mod', label: 'Active Mod'},
+  ]);
 });
 
 test('entry offsets reach playback and nested glyphs point to their authored call site', () => {
@@ -95,4 +143,43 @@ test('project writes only the selected mod file, supports reopen and detects ext
   await symlink(vanillaFile, english);
   await assert.rejects(reopened.saveLanguage('English.txt', next.revision, next.document.toBytes()), /outside|changed on disk/);
   assert.equal(await readFile(vanillaFile, 'utf8'), 'BASE=Keep\n');
+});
+
+test('virtual row windows have constant mounted size and retain the inline rename height', () => {
+  for (const count of [2_000, 10_000]) {
+    const view = rowWindow(count, (count - 15) * rowHeight, 310);
+    assert.ok(view.last - view.first < 30);
+    assert.equal(view.before + view.after + (view.last - view.first) * rowHeight, count * rowHeight);
+    assert.equal(rowWindow(count, Infinity, 310).last, count);
+    assert.equal(rowWindow(1, view.before, 310).first, 0);
+  }
+  assert.equal(rowTop(9, 9, 45), 279);
+  assert.equal(rowTop(10, 9, 45), 355);
+  const expanded = rowWindow(10_000, 295, 310, 9, 45);
+  assert.ok(expanded.first <= 9 && expanded.last > 9);
+});
+
+test('a warmed dependent layout uses the latest nested reference and resource snapshot', async () => {
+  const sourceId = 'mod/english';
+  const files = {sourceId, bytes: Buffer.from('ROOT={+MIDDLE}\nMIDDLE={+LEAF}\nLEAF=A\nFALLBACK={+PACK}'), revision: 'v1',
+    dependencies: [{sourceId: 'dependency', bytes: Buffer.from('PACK=A')}]};
+  const session = new LanguageSession(files);
+  const font = '<font><info face="Renogare" size="64"/><common lineHeight="64"/><page id="0" file="test.png"/>' +
+    [65, 66, 67].map(id => '<char id="' + id + '" x="0" y="0" width="1" height="1" xoffset="0" yoffset="0" xadvance="10"/>').join('') + '</font>';
+  const engine = createPreview({getContext: () => ({})}, async () => new Blob([font]));
+  await engine.loadAssets({content: false, fonts: ['fixture.fnt']});
+  const original = session.snapshot();
+  const word = result => result.score.pages[0].glyphs.map(glyph => glyph.character).join('');
+  const warm = await engine.layoutDialogue(session.language(), 'ROOT', {});
+  assert.equal(word(warm), 'A');
+  warm.score.diagnostics.add('presentation-only warning');
+  assert.equal((await engine.layoutDialogue(session.language(), 'ROOT', {})).score.diagnostics.has('presentation-only warning'), false);
+  session.edit('LEAF', [{from: 0, to: 1, text: 'BC'}], 'BC');
+  const refreshed = await engine.layoutDialogue(session.language(), 'ROOT', {});
+  assert.equal(word(refreshed), 'BC');
+  assert.equal(word(await engine.layoutDialogue(session.language(original), 'ROOT', {})), 'A');
+  assert.deepEqual(refreshed.score.pages[0].glyphs[0].origin.via.map(step => step.name), ['middle', 'leaf']);
+  assert.equal(word(await engine.layoutDialogue(session.language(), 'FALLBACK', {})), 'A');
+  session.replaceResources({...files, dependencies: [{sourceId: 'dependency', bytes: Buffer.from('PACK=C')}]});
+  assert.equal(word(await engine.layoutDialogue(session.language(), 'FALLBACK', {})), 'C');
 });

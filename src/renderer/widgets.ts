@@ -85,6 +85,9 @@ export function editEffect(range: EffectRange, value?: string): Change[] {
   return tag ? [{from: range.opening.from, to: range.opening.to, insert: tag}] : [];
 }
 
+export const anchorPositions = ['top', 'middle', 'bottom'] as const;
+export const anchorHint = 'Changes the textbox’s vertical position in the game.';
+
 export type Properties = {
   kind: 'portrait' | 'wait' | 'reference' | 'trigger' | 'anchor' | 'space' | 'savedata' | 'boundary';
   value: string; expression?: string; side?: string; options?: string[]; label?: string; silent?: boolean;
@@ -105,7 +108,7 @@ export function widgetProperties(raw: string): Properties {
   if (name === 'trigger' || name === 'silent_trigger') return {
     kind: 'trigger', value: args[0] ?? '0', label: text.replace(/^\S+\s*\S*\s*/, ''), silent: name === 'silent_trigger',
   };
-  if (name === 'anchor') return {kind: 'anchor', value: args[0] ?? 'bottom'};
+  if (name === 'anchor') return {kind: 'anchor', value: args[0]?.toLowerCase() ?? 'bottom'};
   if (name === 'savedata') return {kind: 'savedata', value: args[0] ?? 'Name'};
   if (name === 's') return {kind: 'space', value: args[0] ?? '1'};
   return {kind: 'boundary', value: name};
@@ -128,6 +131,6 @@ export function commandSource(properties: Properties, original = ''): string | u
   }
   if (kind === 'space' && /^-?\d+$/.test(value)) return '{s ' + value + '}';
   if (kind === 'savedata' && /^\w+$/.test(value)) return '{savedata ' + value + '}';
-  if (kind === 'anchor' && ['top', 'middle', 'bottom'].includes(value)) return '{anchor ' + value + '}';
+  if (kind === 'anchor' && anchorPositions.some(position => position === value)) return '{anchor ' + value + '}';
   if (kind === 'boundary' && ['n', 'break', 'left', 'right'].includes(value)) return '{' + value + '}';
 }

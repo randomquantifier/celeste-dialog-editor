@@ -5,12 +5,14 @@ import type {EditorView} from '@codemirror/view';
 import type {createPreview} from '../core/engine.ts';
 import {formatSelection, insertCommand} from './editor.tsx';
 import type {FormatChoices} from './editor.tsx';
-import {analyze, defaultShortcuts, effectLabels, switches, valueAt} from './format.ts';
+import {analyzeDocument, defaultShortcuts, effectLabels, switches, valueAt} from './format.ts';
 import type {Shortcuts} from './format.ts';
 import {speedIconPath} from './speed-icon.ts';
 import {Icon} from './ui.tsx';
-import {commandSource} from './widgets.ts';
+import {anchorHint, anchorPositions, commandSource} from './widgets.ts';
 import type {Properties} from './widgets.ts';
+import {ReferencePicker} from './reference-picker.tsx';
+import type {ReferenceLibrary} from './reference-picker.tsx';
 const shortcutHint = (key: string) => key.replace('Mod-', /mac/i.test(navigator.platform) ? '⌘+' : 'Ctrl+')
   .replaceAll('Alt-', /mac/i.test(navigator.platform) ? '⌥+' : 'Alt+').replaceAll('Shift-', 'Shift+');
 
@@ -18,16 +20,22 @@ export type PortraitLibrary = {
   entries: ReturnType<ReturnType<typeof createPreview>['portraitCatalog']>;
   thumbnail: ReturnType<typeof createPreview>['portraitThumbnail'];
 };
-type Picker = 'portrait' | 'color' | 'speed' | 'wait' | 'reference';
+type Picker = 'portrait' | 'color' | 'speed' | 'wait' | 'anchor' | 'reference';
 
-export function AuthorToolbar({view, mode, setMode, choices, setChoices, shortcuts, portraitLibrary, references}: {
+export function AuthorToolbar({view, mode, setMode, choices, setChoices, shortcuts, portraitLibrary, references, updates}: {
   view: EditorView | null; mode: 'source' | 'visual'; setMode: (mode: 'source' | 'visual') => void;
   choices: FormatChoices; setChoices: (choices: FormatChoices) => void; shortcuts: Shortcuts;
-  portraitLibrary?: PortraitLibrary; references: string[];
+  portraitLibrary?: PortraitLibrary; references?: ReferenceLibrary; updates: EventTarget;
 }) {
   const [picker, setPicker] = useState<Picker>();
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    const update = () => refresh(count => count + 1);
+    updates.addEventListener('editor-update', update);
+    return () => updates.removeEventListener('editor-update', update);
+  }, [updates]);
   const selection = view?.state.selection.main;
-  const style = view && selection ? analyze(view.state.doc.toString()).at(selection.head) : undefined;
+  const style = view && selection ? analyzeDocument(view.state.doc).at(selection.head) : undefined;
   const speedMultiplier = (style?.speed || '1') + '×';
   function hint(effect: keyof typeof effectLabels) {
     const shortcut = shortcuts[effect] ?? defaultShortcuts[effect];
@@ -85,15 +93,17 @@ export function AuthorToolbar({view, mode, setMode, choices, setChoices, shortcu
         <button className="button small" disabled={!view} onClick={() => insert('{n}')}><CommandIcon name="line-break" />{t("Line break")}</button>
         <button className="button small" disabled={!view} onClick={() => insert('{break}')}><CommandIcon name="page-break" />{t("Page break")}</button>
         <button className="button small" disabled={!view} onClick={() => insert('{s}')}><CommandIcon name="space" />{t("Space")}</button>
+        <button className="button small" disabled={!view} title={t(anchorHint)} onClick={() => setPicker('anchor')}><CommandIcon name="anchor" />{t('Anchor')}</button>
       </div>
     </div>
-    {picker && <CommandPicker key={picker} picker={picker} library={portraitLibrary} references={references}
+    {picker === 'reference' ? <ReferencePicker library={references} close={closePicker} apply={value => apply('reference', value)} />
+      : picker && <CommandPicker key={picker} picker={picker} library={portraitLibrary}
       initial={picker === 'color' ? style?.color.at(-1) ?? choices.color : picker === 'speed' ? style?.speed || choices.speed : ''}
       close={closePicker} apply={value => apply(picker, value)} />}
   </div>;
 }
 
-const labels: Record<Picker, string> = {portrait: 'Portrait', color: 'Text color', speed: 'Text speed', wait: 'Wait', reference: 'Dialogue reference'};
+const labels: Record<Exclude<Picker, 'reference'>, string> = {portrait: 'Portrait', color: 'Text color', speed: 'Text speed', wait: 'Wait', anchor: 'Anchor'};
 
 export function PortraitFields({library, portrait, setPortrait, compact = false}: {
   library?: PortraitLibrary; portrait: Properties; setPortrait: (value: Properties) => void; compact?: boolean;
@@ -133,15 +143,24 @@ export function PortraitFields({library, portrait, setPortrait, compact = false}
   </>;
 }
 
-function CommandPicker({picker, library, references, initial, close, apply}: {
-  picker: Picker; library?: PortraitLibrary; references: string[]; initial: string;
+export function AnchorField({value, onChange}: {value: string; onChange: (value: string) => void}) {
+  return <label title={t(anchorHint)}>{t('Anchor')}
+    <select value={value} onChange={event => onChange(event.target.value)}>
+      {!anchorPositions.some(position => position === value) && <option value={value}>{value}</option>}
+      {anchorPositions.map(position => <option key={position} value={position}>{t(position[0].toUpperCase() + position.slice(1))}</option>)}
+    </select>
+  </label>;
+}
+
+function CommandPicker({picker, library, initial, close, apply}: {
+  picker: Exclude<Picker, 'reference'>; library?: PortraitLibrary; initial: string;
   close: () => void; apply: (value: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const first = library?.entries.find(item => item.character === 'madeline') ?? library?.entries[0];
   const [portrait, setPortrait] = useState<Properties>({kind: 'portrait', value: first?.character ?? '', side: 'left',
     expression: first?.expressions[0] ?? 'normal'});
-  const [value, setValue] = useState(picker === 'wait' ? '0.5' : initial);
+  const [value, setValue] = useState(picker === 'wait' ? '0.5' : picker === 'anchor' ? 'bottom' : initial);
   useEffect(() => {
     const element = dialog.current!;
     element.showModal();
@@ -155,7 +174,10 @@ function CommandPicker({picker, library, references, initial, close, apply}: {
     if (picker === 'color') apply(value);
     if (picker === 'speed' && Number(value) > 0) apply(String(Number(value)));
     if (picker === 'wait' && Number(value) >= 0) apply('{' + Number(value) + '}');
-    if (picker === 'reference' && /^[\p{L}\p{M}\p{Nd}\p{Pc}]+$/u.test(value.trim())) apply('{+' + value.trim() + '}');
+    if (picker === 'anchor') {
+      const source = commandSource({kind: 'anchor', value});
+      if (source) apply(source);
+    }
   }
   return <dialog ref={dialog} className="settings command-picker" aria-label={t(labels[picker])} onCancel={event => {event.preventDefault(); close();}}>
     <form onSubmit={event => {event.preventDefault(); submit();}}>
@@ -168,10 +190,7 @@ function CommandPicker({picker, library, references, initial, close, apply}: {
         {(picker === 'speed' || picker === 'wait') && <label>{t(picker === 'speed' ? 'Speed multiplier' : 'Seconds')}
           <input type="number" required autoFocus step="any" min={picker === 'speed' ? '0.01' : '0'} value={value} onChange={event => setValue(event.target.value)} />
         </label>}
-        {picker === 'reference' && <label>{t("Dialogue ID")}
-          <input required autoFocus list="reference-ids" spellCheck={false} value={value} onChange={event => setValue(event.target.value)} />
-          <datalist id="reference-ids">{references.map(id => <option key={id} value={id} />)}</datalist>
-        </label>}
+        {picker === 'anchor' && <AnchorField value={value} onChange={setValue} />}
       </div>
       <div className="dialog-actions">
         {(picker === 'color' || picker === 'speed') && <button className="button" type="button" onClick={() => apply('')}>{t("Clear")}</button>}

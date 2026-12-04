@@ -7,7 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {migrateShortcuts, validatedShortcuts} from '../renderer/format.ts';
 import type {Shortcuts} from '../renderer/format.ts';
 import {defaultAppearance, parseAppearance, selectedTheme} from '../theme.ts';
-import {openProject} from './project.ts';
+import {findContent, openProject} from './project.ts';
 import type {Preferences, ProjectPaths} from '../shared.ts';
 import type {PreviewContext} from '../core/dialogue.ts';
 
@@ -38,6 +38,7 @@ async function initializePreferences() {
     catch { /* A stale binding must not discard the recent projects. */ }
     preferences = {shortcutVersion: 2, recent: (Array.isArray(value.recent) ? value.recent : [])
       .filter(paths => typeof paths?.content === 'string' && typeof paths?.mod === 'string').slice(0, 8),
+    contentPath: typeof value.contentPath === 'string' ? value.contentPath : undefined,
     context: names(value.context ?? {}), shortcuts, appearance: parseAppearance(value.appearance),
     appearanceVersion: value.appearanceVersion, uiLanguage: uiLanguage(value.uiLanguage)};
     if (value.appearanceVersion === undefined && value.appearance) {
@@ -53,6 +54,7 @@ async function initializePreferences() {
   } catch {
     // First launch and invalid preference files both start with a clean local profile.
   }
+  if (preferences.contentPath) authorized.content.add(preferences.contentPath);
   for (const paths of preferences.recent) {
     authorized.content.add(paths.content);
     authorized.mod.add(paths.mod);
@@ -183,7 +185,7 @@ handle('pick', async (kind: 'content' | 'mod') => {
   if (!window || (kind !== 'content' && kind !== 'mod')) return undefined;
   const result = await dialog.showOpenDialog(window, {properties: ['openDirectory', 'treatPackageAsDirectory'],
     title: kind === 'content' ? t('Choose Celeste installation or Content') : t('Choose unpacked mod folder'),
-    defaultPath: preferences.recent[0]?.[kind]});
+    defaultPath: kind === 'content' ? preferences.contentPath ?? preferences.recent[0]?.content : preferences.recent[0]?.mod});
   const path = result.canceled ? undefined : result.filePaths[0];
   if (path) authorized[kind].add(path);
   return path;
@@ -199,11 +201,11 @@ handle('pick-resource', async (kind: 'folder' | 'zip') => {
 });
 handle('open', async (paths: ProjectPaths, context: PreviewContext) => {
   if (!authorized.content.has(paths.content) || !authorized.mod.has(paths.mod) || (paths.extras ?? []).some(path => !authorizedResources.has(path))) {
-    throw new Error(t('Choose the installation and mod folders in Settings.'));
+    throw new Error(t('Choose Celeste in Settings and open an unpacked mod from the File menu.'));
   }
   const next = await openProject(paths);
   const normalized = next.info.paths;
-  preferences = {...preferences, context: names(context), recent: [normalized, ...preferences.recent.filter(item =>
+  preferences = {...preferences, context: names(context), contentPath: normalized.content, recent: [normalized, ...preferences.recent.filter(item =>
     item.content !== normalized.content || item.mod !== normalized.mod)].slice(0, 8)};
   authorized.content.add(normalized.content);
   authorized.mod.add(normalized.mod);
@@ -213,8 +215,11 @@ handle('open', async (paths: ProjectPaths, context: PreviewContext) => {
   dirty = false;
   return next.info;
 });
-handle('context', async (context: PreviewContext, shortcuts?: Shortcuts) => {
-  preferences = {...preferences, shortcutVersion: 2, context: names(context), shortcuts: validatedShortcuts(shortcuts ?? preferences.shortcuts)};
+handle('context', async (context: PreviewContext, shortcuts?: Shortcuts, contentPath?: string) => {
+  if (contentPath && !authorized.content.has(contentPath)) throw new Error(t('Choose the Celeste folder in Settings.'));
+  const content = contentPath ? await findContent(contentPath) : preferences.contentPath;
+  if (content) authorized.content.add(content);
+  preferences = {...preferences, contentPath: content, shortcutVersion: 2, context: names(context), shortcuts: validatedShortcuts(shortcuts ?? preferences.shortcuts)};
   await savePreferences();
 });
 handle('language', (id: string, filename: string) => active(id).readLanguage(filename));

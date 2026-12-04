@@ -6,6 +6,7 @@ const paths = {
   reference: 'M6.2 9.8l3.6-3.6 M5.3 6.4l-2.4 2.4a3 3 0 0 0 4.2 4.2l2.1-2.1 M6.8 5.1 8.9 3a3 3 0 0 1 4.2 4.2l-2.4 2.4',
   'line-break': 'M13.75 3.5v3.75a2.5 2.5 0 0 1-2.5 2.5H2.75 M5.75 6.75l-3 3 3 3',
   'page-break': 'M4.25 6.1V2h5.4l2.1 2.1v2z m5.4-4.1v2.1h2.1 M4.25 14V9.9h5.4l2.1 2.1v2z m5.4-4.1V12h2.1 M2 8h2 M7 8h2 M12 8h2',
+  anchor: 'M3 2.5h10 M3 13.5h10 M8 5v6 M6 7l2-2 2 2 M6 9l2 2 2-2',
   space: 'M2.75 9.5v3h10.5v-3',
 } as const;
 
@@ -18,7 +19,7 @@ export function iconForCommand(raw: string): CommandIconName | undefined {
     if (value === 'break') return 'page-break';
     if (value === 'left' || value === 'right') return 'portrait';
   }
-  if (kind === 'portrait' || kind === 'wait' || kind === 'reference' || kind === 'space') return kind;
+  if (kind === 'portrait' || kind === 'wait' || kind === 'reference' || kind === 'space' || kind === 'anchor') return kind;
 }
 
 const svgProps = {

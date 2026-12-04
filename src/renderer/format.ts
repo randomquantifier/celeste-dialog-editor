@@ -1,3 +1,4 @@
+import type {Text} from '@codemirror/state';
 export const effects = ['wave', 'shake', 'impact', 'size', 'color', 'speed'] as const;
 export type Effect = typeof effects[number];
 export type Shortcuts = Partial<Record<Effect, string>>;
@@ -118,7 +119,16 @@ export function analyze(source: string) {
     offset = token.to;
   }
   if (offset < source.length) text.push({from: offset, to: source.length, style});
-  return {tokens, text, at: (offset: number) => boundaries.findLast(boundary => boundary.at <= offset)?.style ?? baseline};
+  return {tokens, text, at(offset: number) {
+    let low = 0;
+    let high = boundaries.length;
+    while (low + 1 < high) {
+      const middle = (low + high) >>> 1;
+      if (boundaries[middle].at <= offset) low = middle;
+      else high = middle;
+    }
+    return boundaries[low].style;
+  }};
 }
 
 function transition(effect: Effect, start: Style, end: Style): string {
@@ -130,6 +140,16 @@ function transition(effect: Effect, start: Style, end: Style): string {
   if (start[effect] === end[effect]) return '';
   if (effect === 'speed') return end.speed ? '{>> ' + end.speed + '}' : '{>>}';
   return '{' + (end[effect] ? '' : '/') + switches[effect] + '}';
+}
+
+const analyzed = new WeakMap<Text, ReturnType<typeof analyze>>();
+export function analyzeDocument(document: Text) {
+  let result = analyzed.get(document);
+  if (!result) {
+    result = analyze(document.toString());
+    analyzed.set(document, result);
+  }
+  return result;
 }
 
 export function planFormat(source: string, anchor: number, head: number, effect: Effect, requested?: Value, toggle = true) {

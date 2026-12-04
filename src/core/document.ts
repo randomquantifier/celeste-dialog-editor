@@ -12,8 +12,41 @@ export function* sourceLines(text: string) {
   }
 }
 
+function scanEntries(sourceId: string, text: string, offset = 0) {
+  const entries: Entry[] = [];
+  let entry: Entry | undefined;
+  for (const line of sourceLines(text)) {
+    const lineFrom = offset + line.from;
+    const trimmed = line.text.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const assignment = entryPattern.exec(trimmed);
+    if (assignment) {
+      const from = lineFrom + line.text.length - line.text.trimStart().length;
+      const headerEnd = from + assignment[1].length;
+      const value = line.text.slice(headerEnd + 1 - lineFrom);
+      const bodyStart = headerEnd + 1 + value.length - value.trimStart().length;
+      entry = {
+        id: assignment[1],
+        key: {sourceId, from, to: headerEnd},
+        body: {sourceId, from: bodyStart, to: lineFrom + line.text.trimEnd().length},
+      };
+      entry.body.to = Math.max(entry.body.from, entry.body.to);
+      entries.push(entry);
+    } else if (entry) {
+      entry.body.to = lineFrom + line.text.trimEnd().length;
+    }
+  }
+  return entries;
+}
+
+function shiftEntry(entry: Entry, delta: number): Entry {
+  const shift = (span: SourceSpan) => ({sourceId: span.sourceId, from: span.from + delta, to: span.to + delta});
+  return {id: entry.id, key: shift(entry.key), body: shift(entry.body)};
+}
+
 export class DialogueDocument {
   readonly entries: readonly Entry[];
+  private readonly byId: ReadonlyMap<string, number>;
 
   readonly sourceId: string;
   readonly text: string;
@@ -21,35 +54,15 @@ export class DialogueDocument {
   readonly hasBom: boolean;
   private readonly original?: Uint8Array;
 
-  private constructor(sourceId: string, text: string, encoding: Encoding, hasBom: boolean, original?: Uint8Array) {
+  private constructor(sourceId: string, text: string, encoding: Encoding, hasBom: boolean, original?: Uint8Array,
+    indexed?: {entries: readonly Entry[]; byId: ReadonlyMap<string, number>}) {
     this.sourceId = sourceId;
     this.text = text;
     this.encoding = encoding;
     this.hasBom = hasBom;
     this.original = original;
-    const entries: Entry[] = [];
-    let entry: Entry | undefined;
-    for (const line of sourceLines(text)) {
-      const trimmed = line.text.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const assignment = entryPattern.exec(trimmed);
-      if (assignment) {
-        const from = line.from + line.text.length - line.text.trimStart().length;
-        const headerEnd = from + assignment[1].length;
-        const value = line.text.slice(headerEnd + 1 - line.from);
-        const bodyStart = headerEnd + 1 + value.length - value.trimStart().length;
-        entry = {
-          id: assignment[1],
-          key: {sourceId, from, to: headerEnd},
-          body: {sourceId, from: bodyStart, to: line.from + line.text.trimEnd().length},
-        };
-        entry.body.to = Math.max(entry.body.from, entry.body.to);
-        entries.push(entry);
-      } else if (entry) {
-        entry.body.to = line.from + line.text.trimEnd().length;
-      }
-    }
-    this.entries = entries;
+    this.entries = indexed?.entries ?? scanEntries(sourceId, text);
+    this.byId = indexed?.byId ?? new Map(this.entries.map((entry, index) => [entry.id.toLowerCase(), index]));
   }
 
   static fromBytes(sourceId: string, bytes: Uint8Array) {
@@ -70,9 +83,11 @@ export class DialogueDocument {
     return new DialogueDocument(sourceId, hasBom ? text.slice(1) : text, 'utf-8', hasBom);
   }
 
+  get catalogKey(): object {return this.byId;}
+
   getEntry(id: string) {
-    const key = id.toLowerCase();
-    return this.entries.findLast(entry => entry.id.toLowerCase() === key);
+    const index = this.byId.get(id.toLowerCase());
+    return index === undefined ? undefined : this.entries[index];
   }
 
   entryText(id: string) {
@@ -96,7 +111,7 @@ export class DialogueDocument {
     return this.editText(edits.map(edit => ({from: from + edit.from, to: from + edit.to, text: edit.text})));
   }
 
-  editText(edits: readonly TextEdit[]) {
+  editText(edits: readonly TextEdit[], withinId?: string) {
     let cursor = 0;
     let result = '';
     for (const {from, to, text} of edits) {
@@ -109,6 +124,23 @@ export class DialogueDocument {
     result += this.text.slice(cursor);
     if (result === this.text) return this;
     if (!result.isWellFormed() || result.includes('\0')) throw new Error('Entry edit contains invalid Unicode');
+    const index = withinId === undefined ? undefined : this.byId.get(withinId.toLowerCase());
+    if (index !== undefined) {
+      const entry = this.entries[index];
+      const boundary = this.entries[index + 1]?.key.from ?? this.text.length;
+      const delta = result.length - this.text.length;
+      if (edits.every(edit => edit.from >= entry.body.from && edit.to <= boundary)) {
+        const local = scanEntries(this.sourceId, result.slice(entry.key.from, boundary + delta), entry.key.from);
+        if (local.length === 1 && local[0].id === entry.id &&
+            (boundary === this.text.length || /(?:\r\n|\n|\r)[^\S\r\n]*$/.test(result.slice(local[0].body.to, boundary + delta)))) {
+          const after = this.entries.slice(index + 1);
+          return new DialogueDocument(this.sourceId, result, this.encoding, this.hasBom, undefined, {
+            byId: this.byId,
+            entries: [...this.entries.slice(0, index), local[0], ...(delta ? after.map(item => shiftEntry(item, delta)) : after)],
+          });
+        }
+      }
+    }
     return new DialogueDocument(this.sourceId, result, this.encoding, this.hasBom);
   }
 

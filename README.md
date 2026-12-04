@@ -12,7 +12,7 @@ When a release is published, download the package for your system from [GitHub R
 | Windows x64 | `.exe` | Run the NSIS installer and open the editor from the Start menu. |
 | Linux x64 | `.AppImage` | Mark the file executable in your file manager or with `chmod +x Celeste-Dialogue-Editor-*.AppImage`, then launch it. Some distributions require FUSE 2 support for AppImages. |
 
-Open **File → Settings**, choose your Celeste installation and the unpacked mod folder containing `Dialog/*.txt`, then choose a dialogue language and ID. The app remembers project paths, extra resource packs, theme and interface language, preview names, and formatting shortcuts locally.
+Use **File → Open** to choose an unpacked mod folder containing `Dialog/*.txt`, then select a dialogue language and ID. Set your Celeste installation under **File → Settings** or when opening a project for the first time. Use **File → Open Recent** to switch back to a remembered project. The app remembers project paths, extra resource packs, theme and interface language, preview names, and formatting shortcuts locally.
 
 ## Develop from a fresh clone
 
@@ -39,6 +39,8 @@ Double-click an ID, choose **Rename** from its context menu, or press **Enter** 
 
 Undo or redo the rename from the explorer with the normal undo/redo shortcuts, or choose **Undo rename** or **Redo rename** from the File menu. The rename and any included reference updates are one operation. Undo later edits to affected files before undoing the rename. Save the resulting changes with the normal Save or Save All command.
 
+Use **Locate Current Dialogue** to scroll back to the open ID. If a search hides it, the editor clears the search. **New ID** inserts after the current ID in that language file, or appends when that file has no selected entry. Drag IDs to reorder the saved file in the unfiltered, single-language explorer. Comments between entries stay in their existing gaps, and comments within a multiline entry move with it. Ambiguous duplicate IDs cannot be dragged. Use **Undo reorder** and **Redo reorder** in File or the usual undo/redo shortcuts while focused on the explorer.
+
 ## Appearance
 
 Open **File → Settings → Appearance** to try Xtra Dark or Xtra Light. Color pickers, six-digit hex values, native light or dark controls, font sizes, and card styling apply immediately. Appearance changes are stored locally with the other editor preferences. The first launch with these presets resets the old theme list and backs it up as `retired-appearance.json` in the app’s user-data directory. Reset a field or the whole draft to the selected preset.
@@ -61,13 +63,17 @@ The default shortcuts are Command+B for Impact and Command+I for Wave on macOS, 
 
 Choose a primary language and optionally a second language. Both editors follow the selected ID. The preview follows the active pane. The explorer flags missing translations and the empty pane offers **Create**. Drafts and undo history are independent per language. In single-language mode, switching files tries the current ID before falling back to the first ID.
 
+**Reference** opens a searchable list of the effective dialogue IDs for the active language. Filter by resource pack or base game and hover or focus a result to see its first page with playback paused. If several resources define the same ID, the list shows the winning definition and its source. The same picker opens when editing a reference widget.
+
+**Anchor** inserts or edits `{anchor top}`, `{anchor middle}`, or `{anchor bottom}`. These commands position the textbox in-game. The editor preview remains cropped to the box. See [Celeste textbox behavior](docs/dialogue-behavior.md) for the original parsing and rendering details for anchors and missing portraits.
+
 Preview diagnostics cover missing glyphs, unresolved references, and differing gameplay trigger sequences. Click a rendered glyph to navigate to the authored source or the current entry’s reference call site. **From cursor** starts playback at the editor cursor. **Disable text animation** displays a static page. Preview names default to Madeline, Alex, and Maddy and can be changed in Settings.
 
 **Save All** saves each dirty file independently. Each file’s content revision is checked before replacement. Only the active unpacked mod’s indexed dialogue files can be saved. Unrelated source bytes, BOM, encoding and untouched line endings are preserved.
 
 ## Everest assets
 
-The editor indexes installed ZIPs and directories in the installation’s `Mods` folder by the module names in `everest.yaml`. It recurses through required dependencies and adds compatible installed optional dependencies. Settings shows project dependency warnings for missing required modules, version mismatches, duplicate candidates, cycles and failures to index selected assets. Editing and preview continue with the resources available. Settings also keeps a separate installed-mod discovery log with the archive reader’s error messages. Among duplicate compatible installations it picks the newest version with a stable path tie-break. **Settings → Extra read-only resource packs** also accepts explicit folders and ZIPs. Changing those packs retains open drafts.
+The editor indexes installed ZIPs and directories in the installation’s `Mods` folder by the module names in `everest.yaml`. It recurses through required dependencies and adds compatible installed optional dependencies. Settings shows project dependency warnings for missing required modules, version mismatches, duplicate candidates, cycles and failures to index selected assets. Editing and preview continue with the resources available. Settings also keeps a separate installed-mod discovery log with the archive reader’s error messages. Among duplicate compatible installations it picks the newest version with a stable path tie-break. **Settings → Extra read-only resource packs** also accepts explicit folders and ZIPs. Changing those packs retains open drafts. Preview renders inline `:name:` emoji from the GUI atlas, including pack PNGs under `Graphics/Atlases/Gui/emoji`. Oversized emoji are fitted to a text line. Nested `Graphics/**/Portraits.xml` banks supply additional portrait IDs. When banks reuse an ID, the editor uses the global definition if available and otherwise the first nested definition in path order within the highest-priority layer. Map-specific bank switching and Crystal Heart screen transitions are outside the textbox preview.
 
 The preview builds an asset stack from vanilla, resolved dependencies, manually selected packs in listed order, and the active mod. Later layers win for dialogue IDs and matching portrait texture or animation names. Established language metadata stays in place, and matching bitmap font sizes are augmented with missing glyphs. Discovery reads only module metadata. After resolving the project’s dependency graph, the editor indexes supported assets from the active mod, resolved dependencies and selected packs. ZIP assets are decompressed on demand, and Windows-style separators are normalized before path validation. The resolver follows the relevant compatibility checks and asset handling in Everest while using a deterministic order for the standalone preview. [Everest dependency loader](https://github.com/EverestAPI/Everest/blob/dev/Celeste.Mod.mm/Mod/Everest/Everest.Loader.cs), [asset registry](https://github.com/EverestAPI/Everest/blob/dev/Celeste.Mod.mm/Mod/Everest/Everest.Content.cs), [dialogue merge patch](https://github.com/EverestAPI/Everest/blob/dev/Celeste.Mod.mm/Patches/Dialog.cs)
 
@@ -83,7 +89,9 @@ npm test
 CELESTE_CONTENT_DIR="/path/to/Celeste/Content" npm run smoke
 ```
 
-Set `CELESTE_DIALOG_DIR` and `CELESTE_CONTENT_DIR` on `npm test` to include the original ten-language archive and installed atlas. The macOS ARM64 Electron smoke test drives pointer and keyboard events, including character hit testing, double-click, shift-click, drag selection across formatting runs, page navigation, explicit line breaks, command moves and property edits, attribute controls, undo/redo, shortcuts, CJK composition, and byte-preserving two-file save/reopen. Set `CELESTE_REAL_MOD_ZIP` to the local `SecretSantaCollab2026.zip` to run the extra check against a disposable copy of its dialogue and its installed `corkr900GraphicsPack` dependency.
+Set `CELESTE_DIALOG_DIR` and `CELESTE_CONTENT_DIR` on `npm test` to include the original ten-language archive and installed atlas. The macOS ARM64 Electron smoke test drives pointer and keyboard events, including character hit testing, double-click, shift-click, drag selection across formatting runs, page navigation, explicit line breaks, command moves and property edits, attribute controls, undo/redo, shortcuts, CJK composition, and byte-preserving two-file save/reopen. Set `CELESTE_REAL_MOD_ZIP` to the local `SecretSantaCollab2026.zip` to run the extra check against a disposable copy of its dialogue and its installed `corkr900GraphicsPack` dependency. Set `CELESTE_REAL_MODS_DIR` to the installed Mods folder containing `vividabyss_II (3)` and `stroll_111` to verify the heart emoji, Celia’s portrait and textbox, and Open Recent with those projects.
+
+See [Editor performance](docs/performance.md) for reproducible real-mod and synthetic benchmarks.
 
 ## Releases, signing, and verification
 

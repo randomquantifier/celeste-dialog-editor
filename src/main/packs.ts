@@ -11,7 +11,7 @@ export type Pack = PackMetadata & {assets: Map<string, string>; read: (name: str
 const describeError = (error: unknown) => String(error);
 const maxFile = 80 * 1024 * 1024;
 const metadata = /^everest\.ya?ml$/i;
-const asset = /^(?:Dialog\/(?:[^/]+\.txt|Fonts\/.+\.(?:fnt|png))|Graphics\/(?:Portraits\.xml|Atlases\/Portraits\/.+\.png))$/i;
+const asset = /^(?:Dialog\/(?:[^/]+\.txt|Fonts\/.+\.(?:fnt|png))|Graphics\/(?:(?:[^/]+\/)*Portraits\.xml|Atlases\/(?:Portraits|Gui\/emoji)\/.+\.png))$/i;
 export const validAssetName = (name: string) => !/[\\\0:]/.test(name) && name.split('/').every(part => part && part !== '.' && part !== '..');
 
 export function parseModules(text: string): Module[] {
@@ -104,12 +104,12 @@ async function folderAssets(path: string) {
     for (const item of items.sort((a, b) => a.name.localeCompare(b.name))) {
       const name = folder ? folder + '/' + item.name : item.name;
       if (!validAssetName(name)) continue;
-      if (item.isDirectory() && recursive) await walk(name, true);
+      if (item.isDirectory() && recursive && name.toLowerCase() !== 'graphics/atlases') await walk(name, true);
       if (item.isFile() && asset.test(name) && !assets.has(name.toLowerCase())) assets.set(name.toLowerCase(), name);
     }
   }
   await Promise.all([walk('Dialog', false), walk('Dialog/Fonts', true),
-    walk('Graphics', false), walk('Graphics/Atlases/Portraits', true)]);
+    walk('Graphics', true), walk('Graphics/Atlases/Portraits', true), walk('Graphics/Atlases/Gui/emoji', true)]);
   return {assets, async read(name: string) {
     const file = assets.get(name.toLowerCase());
     if (!file) return;
@@ -235,6 +235,18 @@ export function resolvePacks(active: PackMetadata, available: PackMetadata[], ex
     diagnostics: [...diagnostics]};
 }
 
+async function mapLimited<T, R>(items: readonly T[], concurrency: number, action: (item: T) => Promise<R>) {
+  const results: R[] = [];
+  let cursor = 0;
+  await Promise.all(Array.from({length: Math.min(items.length, concurrency)}, async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      results[index] = await action(items[index]);
+    }
+  }));
+  return results;
+}
+
 export async function discoverPacks(content: string, activePath: string, extras: string[] = []) {
   const mods = join(dirname(content), 'Mods');
   const names = await readdir(mods, {withFileTypes: true}).catch(error => {
@@ -257,28 +269,37 @@ export async function discoverPacks(content: string, activePath: string, extras:
   }
 
   const available: PackMetadata[] = [];
-  for (const name of names.sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!(name.isDirectory() || (name.isFile() && /\.zip$/i.test(name.name)))) continue;
-    const path = join(mods, name.name);
-    if (known.has(path)) continue;
-    try {
-      const item = await discoverMetadata(path);
-      if (item.issue) discoveryLog.push(item.issue);
-      if (item.modules.length && !known.has(item.path)) {
-        known.add(item.path);
-        available.push(item);
-      }
-    } catch (error) {discoveryLog.push(name.name + ' · ' + describeError(error));}
+  const candidates = names
+    .filter(name => name.isDirectory() || (name.isFile() && /\.zip$/i.test(name.name)))
+    .sort((a, b) => a.name.localeCompare(b.name)).map(name => join(mods, name.name))
+    .filter(path => !known.has(path));
+  const discovered = await mapLimited(candidates, 16, async path => {
+    try {return {item: await discoverMetadata(path)};}
+    catch (error) {return {issue: basename(path) + ' · ' + describeError(error)};}
+  });
+  for (const {item, issue} of discovered) {
+    if (issue) discoveryLog.push(issue);
+    if (!item) continue;
+    if (item.issue) discoveryLog.push(item.issue);
+    if (item.modules.length && !known.has(item.path)) {
+      known.add(item.path);
+      available.push(item);
+    }
   }
 
   const plan = resolvePacks(active, available, manual);
-  const layers: Pack[] = [];
-  for (const source of plan.layers) {
-    try {layers.push(await mountPack(source));}
+  const mounted = await mapLimited(plan.layers, 6, async source => {
+    try {return {pack: await mountPack(source)};}
     catch (error) {
-      warnings.push(basename(source.path) + ' · Asset indexing failed · ' + describeError(error));
-      if (source === active) layers.push({...source, assets: new Map(), read: async () => undefined});
+      const warning = basename(source.path) + ' · Asset indexing failed · ' + describeError(error);
+      const pack = source === active ? {...source, assets: new Map<string, string>(), read: async () => undefined} : undefined;
+      return {warning, pack};
     }
+  });
+  const layers: Pack[] = [];
+  for (const {pack, warning} of mounted) {
+    if (warning) warnings.push(warning);
+    if (pack) layers.push(pack);
   }
   return {layers, warnings: [...plan.diagnostics, ...warnings], discoveryLog,
     manual: await Promise.all(extras.map(path => realpath(path).catch(() => path)))};

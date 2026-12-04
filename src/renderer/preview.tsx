@@ -1,5 +1,5 @@
 import {diagnostic, t} from './language.ts';
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore} from 'react';
 import type {MouseEvent} from 'react';
 import {positionAtSource} from '../core/dialogue.ts';
 import type {Origin, PlaybackPosition, PreviewContext, Score} from '../core/dialogue.ts';
@@ -14,19 +14,34 @@ import {cleanError, Icon} from './ui.tsx';
 const emptyState = {page: 0, time: 0, playing: false, finished: false};
 type Ready = {project: ProjectInfo; engine: ReturnType<typeof createPreview>};
 
-export type PreviewLayout = {session: LanguageSession; snapshot: DialogueDocument; id: string; score: Score};
+export function createProjectPreview(canvas: HTMLCanvasElement, project: ProjectInfo) {
+  return createPreview(canvas, async path => {
+    const bytes = await window.editor.readAsset(project.id, path);
+    return bytes && new Blob([Uint8Array.from(bytes)]);
+  });
+}
 
-export function PreviewPane({project, session, id, snapshot, context, cursor, navigate, other, language, onPortraits, onLayout, onPage, requestedPage}: {
-  project?: ProjectInfo; session?: LanguageSession; id: string; snapshot?: DialogueDocument;
-  other?: {session: LanguageSession; snapshot: DialogueDocument; label: string}; language: string;
+export type PreviewLayout = {session: LanguageSession; snapshot: DialogueDocument; id: string; score: Score; context: PreviewContext};
+const noSubscription = () => () => {};
+const noDocument = () => undefined;
+
+function useDocument(session?: LanguageSession) {
+  return useSyncExternalStore(session?.subscribe ?? noSubscription, session?.snapshot ?? noDocument);
+}
+
+export function PreviewPane({project, session, id, context, cursor, navigate, other, language, onPortraits, onLayout, onPage, requestedPage}: {
+  project?: ProjectInfo; session?: LanguageSession; id: string;
+  other?: {session: LanguageSession; label: string}; language: string;
   onLayout: (layout: PreviewLayout) => void; onPage: (page: number) => void;
   requestedPage?: {page: number; session: LanguageSession; id: string};
   onPortraits: (library: PortraitLibrary | undefined) => void;
   context: PreviewContext; cursor: () => number | undefined; navigate: (origin: Origin) => void;
 }) {
+  const snapshot = useDocument(session);
+  const translatedSnapshot = useDocument(other?.session);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [ready, setReady] = useState<Ready>();
-  const [current, setCurrent] = useState<{session: LanguageSession; id: string; snapshot: DialogueDocument; context: PreviewContext; score: Score}>();
+  const [current, setCurrent] = useState<PreviewLayout & {engine: Ready['engine']; language: string}>();
   const [assetError, setAssetError] = useState('');
   const [compileError, setCompileError] = useState('');
   const [showStatic, setShowStatic] = useState(false);
@@ -37,18 +52,20 @@ export function PreviewPane({project, session, id, snapshot, context, cursor, na
   const staticMode = useRef(false);
   const speedRef = useRef(1);
   const active = ready?.project === project ? ready?.engine : undefined;
-  const score = active && current?.id === id && current.snapshot === snapshot && current.context === context ? current.score : undefined;
+  const displayed = id && active && current?.engine === active ? current : undefined;
+  const score = displayed && displayed.session === session && displayed.id === id &&
+    displayed.snapshot === snapshot && displayed.context === context ? displayed.score : undefined;
 
   useEffect(() => {
     setAssetError('');
+    setReady(undefined);
+    setCurrent(undefined);
+    handledPage.current = undefined;
     onPortraits(undefined);
     if (!canvas.current || !project) return;
     const surface = canvas.current;
     surface.getContext('2d')?.clearRect(0, 0, surface.width, surface.height);
-    const engine = createPreview(surface, async path => {
-      const bytes = await window.editor.readAsset(project.id, path);
-      return bytes && new Blob([Uint8Array.from(bytes)]);
-    });
+    const engine = createProjectPreview(surface, project);
     let disposed = false;
     void engine.loadAssets(project.manifest).then(() => {
       if (!disposed) {
@@ -60,49 +77,49 @@ export function PreviewPane({project, session, id, snapshot, context, cursor, na
   }, [project, onPortraits]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active || showStatic || !id) return;
     let handle = 0;
     let last: number | undefined;
     function frame(now: number) {
-      if (!staticMode.current) {
-        if (last !== undefined) clock.current += Math.min(now - last, 100) * speedRef.current;
-        active!.render(clock.current);
-        const next = active!.state();
-        setPlayback(previous => previous.page === next.page && previous.playing === next.playing &&
-          previous.finished === next.finished ? previous : next);
-      }
+      if (last !== undefined) clock.current += Math.min(now - last, 100) * speedRef.current;
+      active!.render(clock.current);
+      const next = active!.state();
+      if (playback.playing !== next.playing) setPlayback(next);
       last = now;
-      handle = requestAnimationFrame(frame);
+      if (active!.needsFrame()) handle = requestAnimationFrame(frame);
     }
-    handle = requestAnimationFrame(frame);
+    if (active.needsFrame()) handle = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(handle);
-  }, [active]);
+  }, [active, current, playback, showStatic, id]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setCompileError('');
     if (!active || !snapshot || !session || !id) return;
-    const sameEntry = current?.session === session && current.id === id;
+    const sameEntry = current?.engine === active && current.session === session && current.id === id;
     let disposed = false;
+    const isCurrent = () => !disposed && session.snapshot() === snapshot && other?.session.snapshot() === translatedSnapshot;
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          const language = session.language(snapshot);
+          const filename = language;
+          const parsed = session.language(snapshot);
           const before = active.state();
           const comparison: string[] = [];
-          if (other?.snapshot.getEntry(id)) {
+          if (other && translatedSnapshot?.getEntry(id)) {
             try {
-              const translated = other.session.language(other.snapshot);
-              comparison.push(...translationNotes(language, translated, id, other.label));
-              const layout = active.layoutDialogue(translated, id, context).score;
-              if (!disposed) onLayout({session: other.session, snapshot: other.snapshot, id, score: layout});
+              const translated = other.session.language(translatedSnapshot);
+              comparison.push(...translationNotes(parsed, translated, id, other.label));
+              const layout = (await active.layoutDialogue(translated, id, context)).score;
+              if (isCurrent()) onLayout({session: other.session, snapshot: translatedSnapshot, id, score: layout, context});
               comparison.push(...[...layout.diagnostics].filter(note => note.startsWith('Missing glyph') ||
                 note.startsWith('Unresolved or recursive insert')).map(note => other.label + ' · ' + note));
             } catch (error) {
               comparison.push(other.label + ' · ' + cleanError(error));
             }
           }
-          const next = await active.updateDialogue(language, id, context);
-          if (disposed || !next) return;
+          if (!isCurrent()) return;
+          const next = await active.updateDialogue(parsed, id, context, isCurrent);
+          if (!isCurrent() || !next) return;
           const page = sameEntry ? Math.min(before.page, next.pages.length - 1) : 0;
           const full = staticMode.current || !sameEntry || before.finished;
           active.seek({page, time: full ? next.pages[page].end + 0.125 : before.time}, clock.current);
@@ -110,20 +127,20 @@ export function PreviewPane({project, session, id, snapshot, context, cursor, na
           for (const note of comparison) next.diagnostics.add(note);
           active.render(clock.current);
           setPlayback(active.state());
-          setCurrent({session, id, snapshot, context, score: next});
-          onLayout({session, snapshot, id, score: next});
+          setCurrent({engine: active, session, id, snapshot, context, score: next, language: filename});
+          onLayout({session, snapshot, id, score: next, context});
         } catch (error) {
-          if (!disposed) setCompileError(cleanError(error));
+          if (isCurrent()) setCompileError(cleanError(error));
         }
       })();
-    }, 150);
+    }, sameEntry ? 100 : 0);
     return () => {
       disposed = true;
       clearTimeout(timer);
       active.cancelUpdate();
     };
   // Playback and presentation state are sampled when the source revision changes.
-  }, [active, snapshot, session, id, context, other?.snapshot]);
+  }, [active, snapshot, session, id, context, translatedSnapshot, other?.session]);
 
   useEffect(() => {if (score) onPage(playback.page);}, [score, playback.page, onPage]);
   useEffect(() => {
@@ -187,13 +204,13 @@ export function PreviewPane({project, session, id, snapshot, context, cursor, na
   }
 
   const problem = assetError || compileError;
-  const notes = [...new Set([...(session?.resourceNotes ?? []), ...(score?.diagnostics ?? [])])];
+  const notes = [...new Set([...(session?.resourceNotes ?? []), ...(displayed?.score.diagnostics ?? [])])];
   if (score && !active?.hasPortraitAssets) notes.push('Portrait assets are unavailable.');
   return <section className="preview panel" aria-label={t("Dialogue preview")}>
-    <div className="panel-heading"><h2>{t("Preview")}</h2><span className="panel-meta">{score ? `${language.replace(/\.txt$/i, '')} · ${playback.page + 1} / ${score.pages.length}` : '–'}</span></div>
-    <div className="preview-stage">
-      <canvas ref={canvas} width={1800} height={400} hidden={!score} onClick={click} aria-label={t("Rendered dialogue")} />
-      {!score && <div className="empty preview-empty">
+    <div className="panel-heading"><h2>{t("Preview")}</h2><span className="panel-meta">{displayed ? `${displayed.language.replace(/\.txt$/i, '')} · ${playback.page + 1} / ${displayed.score.pages.length}` : '–'}</span></div>
+    <div className="preview-stage" aria-busy={Boolean(id && !score && !problem)}>
+      <canvas ref={canvas} width={1800} height={400} hidden={!displayed} data-preview-entry={displayed?.id} onClick={click} aria-label={t("Rendered dialogue")} />
+      {(!displayed || problem) && <div className="empty preview-empty">
         <Icon name="preview" /><strong>{t(problem ? 'Preview unavailable' : id ? 'Preparing preview…' : 'No dialogue to preview')}</strong>
         <span>{problem ? diagnostic(problem) : !id ? t('Choose a dialogue ID to see it in game.') : ''}</span>
       </div>}

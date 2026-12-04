@@ -1,10 +1,11 @@
+import {recordTiming} from './performance.ts';
 import {compile, mergeFontLayers, portraitAt, readFont, selectFont} from './dialogue.ts';
 import type {Font, Glyph, Language, PlaybackPosition, Portrait, PreviewContext, Score} from './dialogue.ts';
 import {animationFrames, decodeData, readAtlas} from './atlas.ts';
 import type {Region} from './atlas.ts';
 
 export type PreviewAssetReader = (path: string) => Promise<Blob | undefined>;
-export type AssetLayer = {label: string; fonts: string[]; portraits: string[]; portraitXml: boolean};
+export type AssetLayer = {label: string; fonts: string[]; portraits: string[]; portraitXml: boolean; portraitDefinitions?: string[]; emojis?: string[]};
 export type PreviewAssetManifest = {
   layers?: AssetLayer[];
   fonts: string[];
@@ -21,6 +22,8 @@ type Animation = {paths: string[]; delay: number; choices: {id: string; weight: 
 type Sprite = {path: string; delay: number; textbox: string; size: number; animations: Map<string, Animation>;
   origin: [number, number]; absoluteOrigin: boolean};
 type Image = HTMLCanvasElement | ImageBitmap;
+const glyphTileBudget = 32 * 1024 * 1024;
+type EmojiAsset = {path?: string; region?: Region; monochrome: boolean; loading?: Promise<void>; image?: Image};
 type GlyphBounds = {x: number; y: number; width: number; height: number; glyph: number; time: number};
 
 export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAssetReader) {
@@ -29,8 +32,10 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
   const ctx = context;
   const rawTextures = new Map<string, Promise<Image>>();
   const assetDiagnostics = new Set<string>();
-  const textures = new Map<string, Image>();
+  let textures = new Map<string, Image>();
   const sprites = new Map<string, Sprite>();
+  const emojis = new Map<string, EmojiAsset>();
+  let guiAtlas: Promise<Map<string, Region>> | undefined;
   const loosePortraits = new Map<string, string>();
   let portraitRegions = new Map<string, Region>();
   let fonts: Font[] = [];
@@ -47,6 +52,7 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
   const visibleGlyphs: GlyphBounds[] = [];
 
   const glyphTiles = new Map<string, HTMLCanvasElement>();
+  let glyphTileBytes = 0;
   const fontPages = new Map<string, Image>();
 
   async function get(path: string) {
@@ -62,17 +68,20 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     return image;
   }
 
-  function loadData(file: string) {
-    if (!rawTextures.has(file)) {
-      rawTextures.set(file, (async () => {
-        const bytes = new Uint8Array(await (await get('/atlas/' + assetPath(file))).arrayBuffer());
-        const {width, height, rgba} = decodeData(bytes);
-        const image = surface(width, height);
-        image.getContext('2d')!.putImageData(new ImageData(rgba, width, height), 0, 0);
-        return image;
-      })());
-    }
-    return rawTextures.get(file)!;
+  function loadData(file: string, retain = true) {
+    const cached = rawTextures.get(file);
+    if (cached) return cached;
+    const pending = (async () => {
+      const bytes = new Uint8Array(await (await get('/atlas/' + assetPath(file))).arrayBuffer());
+      const {width, height, rgba} = decodeData(bytes);
+      const image = surface(width, height);
+      image.getContext('2d')!.putImageData(new ImageData(rgba, width, height), 0, 0);
+      return image;
+    })();
+    rawTextures.set(file, pending);
+    const release = () => {if (rawTextures.get(file) === pending) rawTextures.delete(file);};
+    void pending.then(retain ? undefined : release, release);
+    return pending;
   }
 
   function drawRegion(context: CanvasRenderingContext2D, image: Image, region: Region, x: number, y: number) {
@@ -80,9 +89,27 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
       x + region.dx, y + region.dy, region.width, region.height);
   }
 
+  function loadGuiAtlas() {
+    return guiAtlas ??= (async () => readAtlas(new Uint8Array(await (await get('/atlas/Gui.meta')).arrayBuffer()), true))();
+  }
+
+  function registerEmoji(key: string, source: Pick<EmojiAsset, 'path' | 'region'>) {
+    const monochrome = key.endsWith('.m');
+    emojis.set(monochrome ? key.slice(0, -2) : key, {...source, monochrome});
+  }
+
+  async function loadEmoji(emoji: EmojiAsset) {
+    if (emoji.path) emoji.image = await createImageBitmap(await get(emoji.path));
+    else if (emoji.region) {
+      const region = emoji.region;
+      const image = surface(region.frameWidth, region.frameHeight);
+      drawRegion(image.getContext('2d')!, await loadData(region.file), region, 0, 0);
+      emoji.image = image;
+    }
+  }
+
   async function loadFontPages(available: Font[]) {
     const pageFiles = new Set(available.flatMap(item => [...item.pages.values()]));
-    let gui: Map<string, Region> | undefined;
     for (const file of pageFiles) {
       if (fontPages.has(file)) continue;
       const path = file.startsWith('/') ? file : '/fonts/' + assetPath(file);
@@ -92,8 +119,7 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
         image = await createImageBitmap(await get(path));
       } catch {
         if (path.startsWith('/mod/') || path.startsWith('/layers/')) throw new Error('Mod bitmap page missing: ' + basename);
-        gui ??= readAtlas(new Uint8Array(await (await get('/atlas/Gui.meta')).arrayBuffer()), true);
-        const region = gui.get(basename.replace(/\.[^.]+$/, ''));
+        const region = (await loadGuiAtlas()).get(basename.replace(/\.[^.]+$/, ''));
         if (!region) throw new Error('Bitmap page missing: ' + file);
         image = surface(region.frameWidth, region.frameHeight);
         drawRegion(image.getContext('2d')!, await loadData(region.file), region, 0, 0);
@@ -102,13 +128,14 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     }
   }
 
-  function readSprites(xml: string) {
+  function readSprites(xml: string, fallback = false) {
     const root = new DOMParser().parseFromString(xml, 'application/xml').documentElement;
     if (root.tagName !== 'Sprites') throw new Error('Invalid Portraits.xml');
     const keys = [...new Set([...portraitRegions.keys(), ...loosePortraits.keys()])];
     for (const node of root.children) {
       if (!node.tagName.startsWith('portrait_')) continue;
       const key = node.tagName.slice(9).toLowerCase();
+      if (fallback && sprites.has(key)) continue;
       const inherited = sprites.get(key) ?? sprites.get((node.getAttribute('copy') ?? '').slice(9).toLowerCase());
       const base = node.getAttribute('path') ?? inherited?.path ?? '';
       const defaultDelay = Number(node.getAttribute('delay') ?? inherited?.delay ?? 0);
@@ -182,7 +209,7 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
   }
 
   async function preloadPortraits(model: Score) {
-    if (!hasPortraitAssets) return;
+    if (!hasPortraitAssets) return new Map<string, Image>();
     const required = new Set<string>(['textbox/default']);
     for (const page of model.pages) {
       for (const {pose} of page.poses) {
@@ -211,9 +238,12 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
         }
       }
     }
-    await Promise.all([...required].map(async key => {
-      if (!(await portraitTexture(key, model.diagnostics))) model.diagnostics.add('Missing texture: ' + key);
+    const loaded = await Promise.all([...required].map(async key => {
+      const image = await portraitTexture(key, model.diagnostics);
+      if (!image) model.diagnostics.add('Missing texture: ' + key);
+      return image ? [[key, image] as const] : [];
     }));
+    return new Map(loaded.flat());
   }
 
   async function portraitTexture(key: string, diagnostics?: Set<string>) {
@@ -223,7 +253,6 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     if (loose) {
       try {
         const image = await createImageBitmap(await get(loose));
-        textures.set(key, image);
         portraitRegions.set(key, {file: loose, x: 0, y: 0, dx: 0, dy: 0,
           width: image.width, height: image.height, frameWidth: image.width, frameHeight: image.height});
         return image;
@@ -233,9 +262,7 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     }
     if (region && region.file !== loose) {
       try {
-        const image = await loadData(region.file);
-        textures.set(key, image);
-        return image;
+        return await loadData(region.file, false);
       } catch { /* The caller handles the missing texture. */ }
     }
   }
@@ -280,22 +307,48 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     return region && paintTexture(key, (1688 - region.frameWidth) / 2, (272 - region.frameHeight) / 2);
   }
 
+  function glyphTile(key: string, width: number, height: number, fill: (paint: CanvasRenderingContext2D) => void) {
+    const cached = glyphTiles.get(key);
+    if (cached) return cached;
+    const image = surface(width, height);
+    fill(image.getContext('2d')!);
+    const bytes = width * height * 4;
+    if (bytes <= glyphTileBudget) {
+      while (glyphTiles.size >= 4096 || glyphTileBytes + bytes > glyphTileBudget) {
+        const [oldKey, oldImage] = glyphTiles.entries().next().value!;
+        glyphTiles.delete(oldKey);
+        glyphTileBytes -= oldImage.width * oldImage.height * 4;
+      }
+      glyphTileBytes += bytes;
+      glyphTiles.set(key, image);
+    }
+    return image;
+  }
+
   function tile(glyph: Glyph, size: Font, font: Font) {
+    if (glyph.emoji) {
+      const emoji = emojis.get(glyph.emoji)!;
+      if (!emoji.monochrome) return {image: emoji.image!, metric: glyph.metric, size: font.size};
+      const source = emoji.image!;
+      const image = glyphTile('emoji/' + glyph.emoji + '/' + glyph.color, source.width, source.height, paint => {
+        paint.drawImage(source, 0, 0);
+        paint.globalCompositeOperation = 'source-in';
+        paint.fillStyle = glyph.color;
+        paint.fillRect(0, 0, source.width, source.height);
+      });
+      return {image, metric: glyph.metric, size: font.size};
+    }
     const metric = size.glyphs.get(glyph.metric.id) ?? glyph.metric;
     const page = fontPages.get((size.glyphs.has(metric.id) ? size : font).pages.get(metric.page)!);
     if (!page || !metric.width || !metric.height) return;
     const key = [size.file, metric.id, glyph.color].join('/');
-    if (!glyphTiles.has(key)) {
-      if (glyphTiles.size >= 4096) glyphTiles.clear();
-      const image = surface(metric.width, metric.height);
-      const paint = image.getContext('2d')!;
+    const image = glyphTile(key, metric.width, metric.height, paint => {
       paint.drawImage(page, metric.x, metric.y, metric.width, metric.height, 0, 0, metric.width, metric.height);
       paint.globalCompositeOperation = 'source-in';
       paint.fillStyle = glyph.color;
       paint.fillRect(0, 0, metric.width, metric.height);
-      glyphTiles.set(key, image);
-    }
-    return {image: glyphTiles.get(key)!, metric, size: size.glyphs.has(metric.id) ? size.size : font.size};
+    });
+    return {image, metric, size: size.glyphs.has(metric.id) ? size.size : font.size};
   }
 
   function render(now: number) {
@@ -409,6 +462,11 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
       fonts = mergeFontLayers(base, mod);
       if (manifest.content) {
         try {
+          for (const [key, region] of await loadGuiAtlas()) {
+            if (key.startsWith('emoji/')) registerEmoji(key.slice(6), {region});
+          }
+        } catch { /* Loose mod emoji can still be used without the vanilla GUI atlas. */ }
+        try {
           portraitRegions = readAtlas(new Uint8Array(await (await get('/atlas/Portraits.meta')).arrayBuffer()), false);
           readSprites(await (await get('/portraits')).text());
         } catch {
@@ -416,9 +474,20 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
         }
       }
       for (const layer of layers) {
-        if (!layer.portraitXml) continue;
-        try { readSprites(await (await get(layer.prefix + '/portraits.xml')).text()); }
-        catch { assetDiagnostics.add(layer.label + ' · Cannot load Portraits.xml'); }
+        for (const file of layer.emojis ?? []) {
+          registerEmoji(file.replace(/\.png$/i, ''), {path: layer.prefix + '/emoji/' + assetPath(file)});
+        }
+        if (layer.portraitXml) {
+          try { readSprites(await (await get(layer.prefix + '/portraits.xml')).text()); }
+          catch { assetDiagnostics.add(layer.label + ' · Cannot load Portraits.xml'); }
+        }
+      }
+      // Without an active map, use map-specific banks for additional portrait IDs.
+      for (const layer of layers.slice().reverse()) {
+        for (const file of (layer.portraitDefinitions ?? []).slice().sort()) {
+          try { readSprites(await (await get(layer.prefix + '/portrait-definitions/' + assetPath(file))).text(), true); }
+          catch { assetDiagnostics.add(layer.label + ' · Cannot load ' + file); }
+        }
       }
       hasPortraitAssets = sprites.size > 0;
       loadedAssets = true;
@@ -427,30 +496,78 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     }
   }
 
-  function compileText(language: Language, id: string, context: PreviewContext) {
+  async function buildLayout(language: Language, id: string, context: PreviewContext): Promise<CompiledDialogue> {
     if (!loadedAssets) throw new Error('Load preview assets before compiling dialogue');
     if (!language.entries.has(id.toLowerCase())) throw new Error('Unknown dialogue ID: ' + id);
     const font = selectFont(fonts, language.face, language.size);
     const faceFonts = fonts.filter(item => item.face === font.face).sort((a, b) => a.size - b.size);
-    const score = compile(language, id, font, beginDuration, context);
+    const requested = new Set<Promise<void>>();
+    const errors = new Set<string>();
+    const build = () => compile(language, id, font, beginDuration, context, name => {
+      const emoji = emojis.get(name);
+      if (emoji && !emoji.image) {
+        emoji.loading ??= loadEmoji(emoji).catch(() => {});
+        requested.add(emoji.loading);
+        errors.add(name);
+      }
+      return emoji?.image;
+    });
+    let score = build();
+    if (requested.size) {
+      await Promise.all(requested);
+      errors.clear();
+      score = build();
+    }
+    for (const name of errors) score.diagnostics.add('Cannot load emoji: ' + name);
     for (const note of assetDiagnostics) score.diagnostics.add(note);
     return {score, font, faceFonts};
   }
 
-  async function compileDialogue(language: Language, id: string, context: PreviewContext = {}): Promise<CompiledDialogue> {
-    const result = compileText(language, id, context);
-    await Promise.all([loadFontPages(result.faceFonts), preloadPortraits(result.score)]);
-    return result;
+  const layouts = new WeakMap<Language, Map<string, Promise<CompiledDialogue>>>();
+  async function layoutDialogue(language: Language, id: string, context: PreviewContext) {
+    if (!loadedAssets) throw new Error('Load preview assets before compiling dialogue');
+    let cache = layouts.get(language);
+    if (!cache) layouts.set(language, cache = new Map());
+    const key = JSON.stringify([id.toLowerCase(), context.playerName, context.theoSisterName,
+      context.theoSisterDefaultName, context.theoSisterAlternateName]);
+    let pending = cache.get(key);
+    if (!pending) {
+      if (cache.size >= 12) cache.delete(cache.keys().next().value!);
+      pending = buildLayout(language, id, context);
+    }
+    cache.delete(key);
+    cache.set(key, pending);
+    try {
+      const layout = await pending;
+      // Portrait preload and language comparison add diagnostics to each presentation.
+      return {...layout, score: {...layout.score, diagnostics: new Set(layout.score.diagnostics)}};
+    } catch (error) {
+      if (cache.get(key) === pending) cache.delete(key);
+      throw error;
+    }
   }
 
-  async function updateDialogue(language: Language, id: string, context: PreviewContext = {}) {
+  async function prepareDialogue(language: Language, id: string, context: PreviewContext) {
+    const start = performance.now();
+    const result = await layoutDialogue(language, id, context);
+    recordTiming('compile and layout', performance.now() - start);
+    const [, portraits] = await Promise.all([loadFontPages(result.faceFonts), preloadPortraits(result.score)]);
+    return {dialogue: result, portraits};
+  }
+
+  async function compileDialogue(language: Language, id: string, context: PreviewContext = {}) {
+    return (await prepareDialogue(language, id, context)).dialogue;
+  }
+
+  async function updateDialogue(language: Language, id: string, context: PreviewContext = {}, isCurrent = () => true) {
     const request = ++revision;
-    const next = await compileDialogue(language, id, context);
-    if (request !== revision) return undefined;
-    compiled = next;
+    const next = await prepareDialogue(language, id, context);
+    if (request !== revision || !isCurrent()) return undefined;
+    textures = next.portraits;
+    compiled = next.dialogue;
     playing = false;
     seek({page: 0, time: 0});
-    return next.score;
+    return compiled.score;
   }
 
   function seek(position: PlaybackPosition, now = performance.now()) {
@@ -478,6 +595,22 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     return {page: pageIndex, time: elapsed, playing, finished: Boolean(page && elapsed >= page.end + 0.125)};
   }
 
+  function needsFrame() {
+    const page = compiled?.score.pages[pageIndex];
+    if (!page) return false;
+    if (playing) return true;
+    if (elapsed < page.end + 0.125) return false;
+    if (page.glyphs.some(glyph => glyph.at < elapsed && (glyph.wave || glyph.shake))) return true;
+    const pose = portraitAt(page, elapsed);
+    const portrait = pose.portrait;
+    const sprite = portrait && sprites.get(portrait.sprite);
+    if (!portrait || !sprite) return false;
+    const animation = sprite.animations.get('idle_' + portrait.expression);
+    return Boolean(animation && animation.delay > 0 &&
+      (animation.paths.some(path => path !== animation.paths[0]) ||
+        animation.choices.some(choice => choice.id !== 'idle_' + portrait.expression)));
+  }
+
   function hitTest(x: number, y: number) {
     const hit = visibleGlyphs.findLast(glyph => x >= glyph.x && x < glyph.x + glyph.width &&
       y >= glyph.y && y < glyph.y + glyph.height);
@@ -485,7 +618,7 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     return hit && origin ? {page: pageIndex, glyph: hit.glyph, time: hit.time, origin} : undefined;
   }
 
-  return {loadAssets, compileDialogue, updateDialogue, render, play, pause, seek, state, hitTest, portraitCatalog, portraitThumbnail, layoutDialogue: compileText,
+  return {loadAssets, compileDialogue, updateDialogue, render, play, pause, seek, state, hitTest, portraitCatalog, portraitThumbnail, layoutDialogue, needsFrame,
     cancelUpdate() { revision++; },
     get score() { return compiled?.score; },
     get hasPortraitAssets() { return hasPortraitAssets; },

@@ -113,3 +113,12 @@ test('removing one run attribute keeps the original attribute on the surrounding
   const saved = Buffer.from(session.document.toBytes()).toString();
   assert.equal(saved, '\uFEFFENTRY={big}Alpha {~}{/big}bravo{big}{/~} charlie{/big}  \r\nNEIGHBOR={future tag} Keep\n');
 });
+
+test('anchor widget edits the three named game positions and reads case-insensitive arguments', () => {
+  for (const value of ['top', 'middle', 'bottom']) {
+    const properties = widgetProperties('{anchor ' + value.toUpperCase() + '}');
+    assert.deepEqual(properties, {kind: 'anchor', value});
+    assert.equal(commandSource(properties), '{anchor ' + value + '}');
+  }
+  assert.equal(commandSource({kind: 'anchor', value: 'left'}), undefined);
+});

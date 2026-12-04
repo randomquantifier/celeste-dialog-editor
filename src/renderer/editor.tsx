@@ -105,9 +105,9 @@ export function insertCommand(view: EditorView, source: string) {
 export function EditorPane({session, id, viewRef, onChange, onError, language, active, mode,
   shortcuts, choices, uiLocale, onActivate, onSelection, onCreate, headers, activePage, onPage, onVisualEdit}: {
   session?: LanguageSession; id: string; viewRef: RefObject<EditorView | null>;
-  onChange: () => void; onError: (message: string) => void;
+  onChange: (dirtyChanged: boolean) => void; onError: (message: string) => void;
   language: string; active: boolean; mode: 'source' | 'visual'; shortcuts: Shortcuts;
-  choices: FormatChoices; uiLocale: UiLanguage; onActivate: () => void; onSelection: (view?: EditorView) => void; onCreate: () => void;
+  choices: FormatChoices; uiLocale: UiLanguage; onActivate: () => void; onSelection: (view?: EditorView, mounted?: boolean) => void; onCreate: () => void;
   headers?: PageHeader[]; activePage: number; onPage: (page: number) => void;
   onVisualEdit: (edit: VisualEdit, anchor: HTMLElement, view: EditorView) => void;
 }) {
@@ -161,6 +161,8 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
       state, parent: parent.current,
       dispatchTransactions(transactions, editor) {
         for (const transaction of transactions) {
+          const priorDirty = transaction.docChanged && session.entryDirty(id);
+          const priorFileDirty = transaction.docChanged && session.dirty;
           if (transaction.docChanged) {
             const edits: TextEdit[] = [];
             transaction.changes.iterChanges((from, to, _newFrom, _newTo, inserted) => {
@@ -174,12 +176,12 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
             }
           }
           editor.update([transaction]);
-          if (transaction.docChanged) latest.current.onChange();
+          if (transaction.docChanged) latest.current.onChange(priorDirty !== session.entryDirty(id) || priorFileDirty !== session.dirty);
         }
       },
     });
     viewRef.current = view;
-    latest.current.onSelection();
+    latest.current.onSelection(undefined, true);
     return () => {
       if (session.structureVersion === structureVersion) rememberEditor(session, id, view);
       if (viewRef.current === view) viewRef.current = null;

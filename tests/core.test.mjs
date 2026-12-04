@@ -38,6 +38,26 @@ test('page and character seek retain layout, portrait, color, effects and wait t
   assert.deepEqual([pages[0].width, pages[0].height], [20, 128]);
 });
 
+test('inline emoji renders as one glyph with a source span through dialogue references', () => {
+  const source = 'ENTRY=A{~}{+INNER}{/~}B\nINNER=:phone:\n';
+  const language = readLanguage(source);
+  language.split = /([\s{}:])/;
+  const score = compile(language, 'ENTRY', fixtureFont, undefined, {}, name =>
+    name === 'phone' ? {width: 199, height: 199} : undefined);
+  const [a, image, b] = score.pages[0].glyphs;
+  assert.equal(image.emoji, 'phone');
+  assert.equal(image.wave, true);
+  assert.equal(image.x, a.metric.advance);
+  assert.equal(b.x, image.x + fixtureFont.lineHeight);
+  assert.equal(b.wave, false);
+  assert.equal(source.slice(image.origin.source.from, image.origin.source.to), ':phone:');
+  const [call] = image.origin.via;
+  assert.equal(source.slice(call.source.from, call.source.to), '{+INNER}');
+  const fromCursor = positionAtSource(score, call.source.sourceId, call.source.from + 2);
+  assert.equal(fromCursor.glyph, 1);
+  assert.equal(score.diagnostics.size, 0);
+});
+
 test('font sprites use sequence repetitions and packed RGBA data', () => {
   assert.deepEqual(animationFrames('0-2,4*2,9'), [0, 1, 2, 4, 4, 9]);
   const bytes = Uint8Array.of(3, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 2, 128, 0, 32, 128);
@@ -235,4 +255,39 @@ test('one mod layer overrides dialogue and extends bitmap faces with distinct pa
   assert.equal(merged.glyphs.get(65).advance, 20);
   assert.equal(merged.pages.get(merged.glyphs.get(66).page), '/mod/fonts/shared.png');
   assert.equal(base.glyphs.has(66), false);
+});
+
+test('incremental edit preserves last-definition lookup, lossless source, and absolute offsets', () => {
+  const text = '\uFEFF# preface\r\nDUP=First\r dup=Second\n# interior\r\n tail\r\nLAST=Unaffected\n';
+  let document = DialogueDocument.fromBytes('fixture', Buffer.from(text));
+  assert.equal(document.getEntry('DUp').id, 'dup');
+  for (const inserted of ['繁體中文', '😀 ', '\r\n# retained\r extra', '', '\n']) {
+    const entry = document.getEntry('dup');
+    const edit = {from: entry.body.from, to: entry.body.to, text: inserted};
+    const updated = document.editText([edit], 'DUP');
+    const full = DialogueDocument.fromBytes('fixture', updated.toBytes());
+    assert.deepEqual(updated.entries, full.entries);
+    assert.equal(updated.entryText('last'), 'Unaffected');
+    assert.equal(updated.catalogKey, document.catalogKey);
+    document = updated;
+  }
+  const from = document.getEntry('dup').body.from;
+  const changed = document.editText([{from, to: from, text: 'Test\nNEW=New'}], 'dup');
+  assert.notEqual(changed.catalogKey, document.catalogKey);
+  assert.equal(changed.getEntry('NEW').id, 'NEW');
+});
+
+test('lazy language catalogs share structural metadata while sources move after an edit', () => {
+  const before = DialogueDocument.fromText('mod', 'FIRST=# literal\r\nREF={+FIRST}\nTAIL=Before');
+  const language = readLanguage(before);
+  assert.equal(resolveEntry(language, 'ref', new Set()), '# literal');
+  const entry = before.getEntry('FIRST');
+  const after = before.editText([{from: entry.body.from, to: entry.body.to, text: 'ABC'}], 'FIRST');
+  const refreshed = readLanguage(after);
+  assert.equal(refreshed.definitions, language.definitions);
+  assert.equal(resolveEntry(refreshed, 'ref', new Set()), 'ABC');
+  assert.equal(resolveEntry(language, 'ref', new Set()), '# literal');
+  const origin = compile(refreshed, 'ref', fixtureFont).pages[0].glyphs[0].origin;
+  assert.equal(after.text.slice(origin.source.from, origin.source.to), 'A');
+  assert.equal(after.text.slice(origin.via[0].source.from, origin.via[0].source.to), '{+FIRST}');
 });

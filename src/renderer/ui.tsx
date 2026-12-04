@@ -10,7 +10,7 @@ import type {Shortcuts} from './format.ts';
 import type {PreviewContext} from '../core/dialogue.ts';
 
 const icons = {
-  app: '◆', preview: '▣', settings: '⚙', save: '↓', search: '⌕', add: '+',
+  app: '◆', preview: '▣', settings: '⚙', save: '↓', search: '⌕', locate: '◎', add: '+',
   folder: '▱', reload: '↻', previous: '‹', next: '›', play: '▶', pause: 'Ⅱ', cursor: '↳', close: '×',
 };
 
@@ -53,7 +53,7 @@ export function ProjectSettings({paths, preferences, context, busy, error, depen
   uiLocale: UiLanguage; onLanguage: (language: UiLanguage) => void; languageError: string;
   onClose: () => void; onApply: (paths: ProjectPaths, context: PreviewContext, shortcuts: Shortcuts) => Promise<void>;
 }) {
-  const [draft, setDraft] = useState<ProjectPaths>(paths ?? preferences.recent[0] ?? {content: '', mod: ''});
+  const [draft, setDraft] = useState<ProjectPaths>(paths ?? {content: preferences.contentPath ?? preferences.recent[0]?.content ?? '', mod: ''});
   const [names, setNames] = useState(context);
   const [shortcuts, setShortcuts] = useState({...defaultShortcuts, ...preferences.shortcuts});
   const [picking, setPicking] = useState(false);
@@ -65,12 +65,12 @@ export function ProjectSettings({paths, preferences, context, busy, error, depen
     return () => element.close();
   }, []);
 
-  async function browse(kind: 'content' | 'mod') {
+  async function browseContent() {
     setPicking(true);
     setPickerError('');
     try {
-      const path = await window.editor.pickDirectory(kind);
-      if (path) setDraft(current => ({...current, [kind]: path}));
+      const path = await window.editor.pickDirectory('content');
+      if (path) setDraft(current => ({...current, content: path}));
     } catch (error) {
       setPickerError(cleanError(error));
     } finally {
@@ -104,32 +104,19 @@ export function ProjectSettings({paths, preferences, context, busy, error, depen
         </label>
         {languageError && <div className="error-box" role="alert">{t(languageError)}</div>}
         <AppearanceSettings appearance={appearance} onChange={onAppearance} saveError={appearanceError} />
-        {preferences.recent.length > 0 && <label>{t("Recent projects")}
-          <select defaultValue="" disabled={busy || picking} onChange={event => {
-            const project = preferences.recent[Number(event.target.value)];
-            if (event.target.value !== '' && project) setDraft(project);
-          }}>
-            <option value="">{t("Choose a recent project…")}</option>
-            {preferences.recent.map((project, index) => <option key={project.mod + project.content} value={index}>{project.mod}</option>)}
-          </select>
-        </label>}
         <fieldset><legend>{t("Folders")}</legend>
           <label>{t("Celeste installation or Content folder")}
             <div className="path-picker"><input value={draft.content} placeholder={t("Choose a Celeste folder")} readOnly />
-              <button type="button" className="button" disabled={busy || picking} onClick={() => void browse('content')}>{t("Browse…")}</button></div>
-          </label>
-          <label>{t("Unpacked mod folder")}
-            <div className="path-picker"><input value={draft.mod} placeholder={t("Choose a mod folder")} readOnly />
-              <button type="button" className="button" disabled={busy || picking} onClick={() => void browse('mod')}>{t("Browse…")}</button></div>
+              <button type="button" className="button" disabled={busy || picking} onClick={() => void browseContent()}>{t("Browse…")}</button></div>
           </label>
         </fieldset>
-        <fieldset className="resource-settings"><legend>{t("Extra read-only resource packs")}</legend>
+        {paths && <fieldset className="resource-settings"><legend>{t("Extra read-only resource packs")}</legend>
           {(draft.extras ?? []).map(path => <div key={path}><span title={path}>{path.split(/[\\/]/).at(-1)}</span>
             <button type="button" className="button small" aria-label={t('Remove resource {path}', {path})} disabled={busy || picking}
               onClick={() => setDraft({...draft, extras: draft.extras?.filter(item => item !== path)})}>{t("Remove")}</button></div>)}
           <div><button type="button" className="button small" disabled={busy || picking} onClick={() => void addResource('folder')}>{t("Add folder…")}</button>
             <button type="button" className="button small" disabled={busy || picking} onClick={() => void addResource('zip')}>{t("Add ZIP…")}</button></div>
-        </fieldset>
+        </fieldset>}
         {Boolean(dependencyWarnings?.length) && <details className="resource-settings"><summary>{t('Project dependency warnings ({count})', {count: dependencyWarnings!.length})}</summary>
           <ul>{dependencyWarnings!.map(warning => <li key={warning}>{diagnostic(warning)}</li>)}</ul>
         </details>}
@@ -155,7 +142,7 @@ export function ProjectSettings({paths, preferences, context, busy, error, depen
         {(pickerError || error) && <div role="alert" className="error-box">{diagnostic(pickerError || error)}</div>}
       </div>
       <div className="dialog-actions"><button type="button" className="button" disabled={busy || picking} onClick={onClose}>{t("Cancel")}</button>
-        <button className="button primary" disabled={!draft.content || !draft.mod || busy || picking}>{t(busy ? 'Opening…' : 'Apply')}</button></div>
+        <button className="button primary" disabled={busy || picking}>{t(busy ? 'Opening…' : 'Apply')}</button></div>
     </form>
   </dialog>;
 }

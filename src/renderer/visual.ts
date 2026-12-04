@@ -1,15 +1,15 @@
 import {createCommandIcon, iconForCommand} from './command-icons.tsx';
 import {commandLabel, interfaceLanguage, t} from './language.ts';
 import {isolateHistory} from '@codemirror/commands';
-import {StateEffect, StateField, Transaction} from '@codemirror/state';
+import {StateEffect, StateField, Transaction, Text} from '@codemirror/state';
 import {Decoration, EditorView, layer, RectangleMarker, WidgetType} from '@codemirror/view';
 import type {DecorationSet} from '@codemirror/view';
-import {analyze} from './format.ts';
+import {analyzeDocument} from './format.ts';
 import {attributeMarkers, editorOrigin} from './attributes.ts';
 import type {AttributeAction} from './attributes.ts';
 import {textRuns} from './runs.ts';
 import type {TextRun} from './runs.ts';
-import {moveWidget, widgetDropTarget} from './widgets.ts';
+import {anchorHint, moveWidget, widgetDropTarget, widgetProperties} from './widgets.ts';
 import type {Command} from './format.ts';
 import type {Change, PageHeader, Span, VisualEdit} from './widgets.ts';
 
@@ -49,7 +49,7 @@ class CommandWidget extends WidgetType {
     const doc = view.dom.ownerDocument;
     const label = doc.createElement('span');
     label.className = 'command-widget' + (lineBreak(this.token) || pageBreak(this.token) ? ' boundary-widget' : '');
-    label.title = this.token.raw;
+    label.title = widgetProperties(this.token.raw).kind === 'anchor' ? this.token.raw + ' · ' + t(anchorHint) : this.token.raw;
     const grip = doc.createElement('button');
     grip.type = 'button';
     grip.className = 'command-grip';
@@ -227,8 +227,9 @@ function pageCards(view: EditorView, layout: Layout) {
 }
 
 export function visualMode(actions: Actions) {
-  function decorations(source: string, layout: Layout) {
-    const analysis = analyze(source);
+  function decorations(document: Text, layout: Layout) {
+    const source = document.toString();
+    const analysis = analyzeDocument(document);
     const replacements = analysis.tokens.flatMap(token => {
       if (token.format) return [Decoration.replace({}).range(token.from, token.to)];
       if (token.widget) return [Decoration.replace({widget: new CommandWidget(token, actions)}).range(token.from, token.to)];
@@ -250,17 +251,22 @@ export function visualMode(actions: Actions) {
   const field = StateField.define<{render: DecorationSet; atomic: DecorationSet; runs: TextRun[]; layout: Layout; hover?: RunHover}>({
     create: state => {
       const layout: Layout = {headers: [{page: 0, at: 0, kind: 'start', referenced: false}], active: -1};
-      return {...decorations(state.doc.toString(), layout), layout};
+      return {...decorations(state.doc, layout), layout};
     },
     update: (value, transaction) => {
       const hover = transaction.effects.find(effect => effect.is(hoverRun));
       const next = transaction.effects.find(effect => effect.is(pageLayout));
       const languageChanged = transaction.effects.some(effect => effect.is(refreshVisualLabels));
       if (!next && !transaction.docChanged && !languageChanged) return hover ? {...value, hover: hover.value} : value;
+      if (next && !transaction.docChanged && !languageChanged && next.value.active === value.layout.active &&
+          next.value.headers.length === value.layout.headers.length && next.value.headers.every((header, index) => {
+            const old = value.layout.headers[index];
+            return header.at === old.at && header.page === old.page && header.kind === old.kind && header.referenced === old.referenced;
+          })) return value;
       const layout = next?.value ?? {headers: value.layout.headers.map(header => ({
         ...header, at: transaction.changes.mapPos(header.at, -1),
       })), active: value.layout.active};
-      return {...decorations(transaction.newDoc.toString(), layout), layout,
+      return {...decorations(transaction.newDoc, layout), layout,
         hover: transaction.docChanged ? undefined : value.hover};
     },
     provide: field => [EditorView.decorations.from(field, value => value.render),

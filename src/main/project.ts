@@ -23,7 +23,7 @@ async function directory(path: string) {
   return canonical;
 }
 
-async function findContent(path: string) {
+export async function findContent(path: string) {
   const selected = await directory(path);
   for (const suffix of ['', 'Content', 'Contents/Resources/Content', 'Celeste.app/Contents/Resources/Content']) {
     const root = join(selected, suffix);
@@ -63,9 +63,13 @@ export async function openProject(paths: ProjectPaths) {
   if (mod === content || within(content, mod) || within(mod, content)) {
     throw new Error('Choose a separate unpacked mod folder. The game Content folder is read-only.');
   }
-  const [vanillaDialogs, modDialogs, fonts, resources] = await Promise.all([
+  const modDialogs = await indexFiles(mod, 'Dialog', /\.txt$/i);
+  if (!modDialogs.size && !(await readdir(mod, {withFileTypes: true})).some(entry =>
+    entry.isFile() && /^everest\.ya?ml$/i.test(entry.name))) {
+    throw new Error('Choose an unpacked mod folder containing everest.yaml or Dialog files.');
+  }
+  const [vanillaDialogs, fonts, resources] = await Promise.all([
     indexFiles(content, 'Dialog', /\.txt$/i),
-    indexFiles(mod, 'Dialog', /\.txt$/i),
     indexFiles(content, 'Dialog/Fonts', /\.(?:fnt|png)$/i),
     discoverPacks(content, mod, paths.extras),
   ]);
@@ -85,6 +89,9 @@ export async function openProject(paths: ProjectPaths) {
           portraits: paths.filter(file => /^Graphics\/Atlases\/Portraits\/.+\.png$/i.test(file))
             .map(file => file.slice('Graphics/Atlases/Portraits/'.length)),
           portraitXml: layer.assets.has('graphics/portraits.xml'),
+          portraitDefinitions: paths.filter(file => /^Graphics\/(?:[^/]+\/)+Portraits\.xml$/i.test(file)),
+          emojis: paths.filter(file => /^Graphics\/Atlases\/Gui\/emoji\/.+\.png$/i.test(file))
+            .map(file => file.slice('Graphics/Atlases/Gui/emoji/'.length)),
         };
       }),
     },
@@ -105,19 +112,23 @@ export async function openProject(paths: ProjectPaths) {
       Promise.all(resources.layers.slice(0, -1).map(async (layer, index) => {
         try {
           const source = await layer.read('Dialog/' + file);
-          return source ? {sourceId: 'dependency/' + index + '/Dialog/' + file, bytes: source} : undefined;
+          return source ? {sourceId: 'dependency/' + index + '/Dialog/' + file, label: layer.modules[0]?.name ?? basename(layer.path), bytes: source} : undefined;
         } catch (error) {
           return {issue: (layer.modules[0]?.name ?? basename(layer.path)) + ' · Cannot read ' + file + ' · ' + String(error)};
         }
       })),
     ]);
-    return {sourceId: 'mod/Dialog/' + file, bytes, revision: hash(bytes), vanilla, vanillaId: 'vanilla/Dialog/' + (base ?? file), dependencies: dependencies.flatMap(item => item?.bytes ? [{sourceId: item.sourceId, bytes: item.bytes}] : []),
+    return {sourceId: 'mod/Dialog/' + file, bytes, revision: hash(bytes), vanilla, vanillaId: 'vanilla/Dialog/' + (base ?? file), dependencies: dependencies.flatMap(item => item?.bytes ? [{sourceId: item.sourceId, label: item.label, bytes: item.bytes}] : []),
       resourceNotes: dependencies.flatMap(item => item?.issue ? [item.issue] : [])};
   }
 
   async function readAsset(encoded: string): Promise<Uint8Array | undefined> {
     const route = decodeURIComponent(encoded);
     if (route.includes('\\') || route.includes('\0') || route.split('/').some(part => part === '..' || part === '.')) return undefined;
+    const definition = /^\/layers\/(\d+)\/portrait-definitions\/(Graphics\/(?:[^/]+\/)+Portraits\.xml)$/i.exec(route);
+    if (definition) return resources.layers[Number(definition[1])]?.read(definition[2]);
+    const emoji = /^\/layers\/(\d+)\/emoji\/(.+\.png)$/i.exec(route);
+    if (emoji) return resources.layers[Number(emoji[1])]?.read('Graphics/Atlases/Gui/emoji/' + emoji[2]);
     const layer = /^\/layers\/(\d+)\/(portraits\.xml|fonts\/(.+)|portraits\/(.+))$/.exec(route);
     if (layer) {
       const source = resources.layers[Number(layer[1])];

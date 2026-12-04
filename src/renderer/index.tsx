@@ -6,7 +6,7 @@ import {diagnostic, setInterfaceLanguage, t} from './language.ts';
 import {defaultAppearance, selectedTheme} from '../theme.ts';
 import type {Appearance} from '../theme.ts';
 import {applyTheme} from './appearance.tsx';
-import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {Profiler, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {uiLanguage} from '../i18n.ts';
 import type {UiLanguage} from '../i18n.ts';
 import type {CSSProperties} from 'react';
@@ -17,6 +17,7 @@ import type {EditorBridge, Preferences, ProjectInfo, ProjectPaths} from '../shar
 import {applyEditorRename, EditorPane, rememberEditor} from './editor.tsx';
 import type {FormatChoices} from './editor.tsx';
 import {AuthorToolbar} from './authoring.tsx';
+import type {ReferenceLibrary} from './reference-picker.tsx';
 import type {PortraitLibrary} from './authoring.tsx';
 import {validatedShortcuts} from './format.ts';
 import type {Shortcuts} from './format.ts';
@@ -29,6 +30,8 @@ import type {PreviewLayout} from './preview.tsx';
 import {PreviewPane} from './preview.tsx';
 import {LanguageSession, validateNewId} from './session.ts';
 import {cleanError, Icon, ProjectSettings, Separator} from './ui.tsx';
+import {rowTop, useVirtualRows} from './virtual-rows.ts';
+import {recordTiming} from '../core/performance.ts';
 import './styles.css';
 
 declare global { interface Window {editor: EditorBridge} }
@@ -43,7 +46,9 @@ type RenameDraft = {
   id: string; file: string; name: string; all: boolean; update: boolean; error: string;
   review?: RenameReview; scanned?: ReadonlyMap<string, LanguageSession>;
 };
-type RenameAction = {ids: RenameIds; changes: RenameChange[]};
+type RenameAction = {kind: 'rename'; ids: RenameIds; changes: RenameChange[]};
+type ReorderAction = {kind: 'reorder'; session: LanguageSession; before: string[]; after: string[]};
+type ExplorerAction = RenameAction | ReorderAction;
 
 function App() {
   const [language, setLanguage] = useState<UiLanguage>('en');
@@ -62,12 +67,15 @@ function App() {
   const [active, setActive] = useState<Slot>(0);
   const [entryId, setEntryId] = useState('');
   const [filter, setFilter] = useState('');
+  const [focusRequest, focusEntry] = useState('');
   const [adding, setAdding] = useState(false);
   const [newId, setNewId] = useState('');
   const [renameDraft, setRenameDraft] = useState<RenameDraft>();
   const [renameMenu, setRenameMenu] = useState<{id: string; x: number; y: number}>();
   const renameRequest = useRef(0);
-  const renameHistory = useRef<{undo: RenameAction[]; redo: RenameAction[]}>({undo: [], redo: []});
+  const explorerHistory = useRef<{undo: ExplorerAction[]; redo: ExplorerAction[]}>({undo: [], redo: []});
+  const [draggedId, setDraggedId] = useState<string>();
+  const [drop, setDrop] = useState<{id: string; after: boolean}>();
   const [message, setMessage] = useState('');
   const [error, setError] = useState(false);
   const [leftWidth, setLeftWidth] = useState(0.37);
@@ -80,9 +88,13 @@ function App() {
   const [widgetEdit, setWidgetEdit] = useState<WidgetSelection>();
   const dismissWidget = useCallback(() => setWidgetEdit(undefined), []);
   const rememberLayout = useCallback((layout: PreviewLayout) => setLayouts(previous =>
-    [...previous.filter(item => item.session !== layout.session).slice(-7), layout]), []);
+    previous.some(item => item.session === layout.session && item.snapshot === layout.snapshot &&
+      item.id === layout.id && item.context === layout.context)
+      ? previous : [...previous.filter(item => item.session !== layout.session).slice(-7), layout]), []);
   const [portraits, setPortraits] = useState<PortraitLibrary>();
   const [, refresh] = useState(0);
+  const toolbarUpdates = useMemo(() => new EventTarget(), []);
+  const dirtySent = useRef(false);
   const firstView = useRef<EditorView>(null);
   const secondView = useRef<EditorView>(null);
   const theme = appearance.draft ?? selectedTheme(appearance);
@@ -108,13 +120,37 @@ function App() {
   const other = sessions[otherSlot];
   const filename = languages[active];
   const dirtyCount = [...sessionMap.current.values()].filter(item => item.dirty).length;
-  const entries = new Map((sessions[0]?.entries() ?? []).map(entry => [entry.id.toLowerCase(), entry.id]));
-  for (const entry of sessions[1]?.entries() ?? []) {
-    if (!entries.has(entry.id.toLowerCase())) entries.set(entry.id.toLowerCase(), entry.id);
+  const primaryIds = sessions[0]?.entryIds();
+  const secondaryIds = sessions[1]?.entryIds();
+  const entries = useMemo(() => {
+    const combined = new Map((primaryIds ?? []).map(id => [id.toLowerCase(), id]));
+    for (const id of secondaryIds ?? []) if (!combined.has(id.toLowerCase())) combined.set(id.toLowerCase(), id);
+    return combined;
+  }, [primaryIds, secondaryIds]);
+  const visible = useMemo(() => [...entries.values()].filter(id => id.toLowerCase().includes(filter.trim().toLowerCase())),
+    [entries, filter]);
+  const renameIndex = renameDraft ? visible.findIndex(id => id.toLowerCase() === renameDraft.id.toLowerCase()) : -1;
+  const explorer = useVirtualRows(visible.length, renameIndex);
+  const mounted = visible.slice(explorer.first, explorer.last);
+  // Keep the native drag source attached when scrolling beyond the mounted window.
+  const dragged = draggedId ? entries.get(draggedId) : undefined;
+  const draggedIndex = dragged ? visible.indexOf(dragged) : -1;
+  const pinned = draggedIndex >= 0 && (draggedIndex < explorer.first || draggedIndex >= explorer.last) ? dragged : undefined;
+  if (pinned) {
+    if (draggedIndex < explorer.first) mounted.unshift(pinned);
+    else mounted.push(pinned);
   }
-  const visible = [...entries.values()].filter(id => id.toLowerCase().includes(filter.trim().toLowerCase()));
-  const references = useMemo(() => [...new Set([...(session?.entries() ?? []).map(entry => entry.id),
-    ...(session?.vanilla?.entries ?? []).map(entry => entry.id), ...(session?.dependencies ?? []).flatMap(document => document.entries.map(entry => entry.id))])], [session, session?.document]);
+  const references = useMemo<ReferenceLibrary | undefined>(() => {
+    if (!session || !project) return;
+    const mod = project.manifest.layers?.at(-1)?.label ?? project.paths.mod.split(/[\\/]/).at(-1) ?? '';
+    return {project, context: previewContext, load() {
+      const language = session.language();
+      return {language, entries: session.references(language, mod)};
+    }};
+  }, [project, session, previewContext]);
+  const canReorder = Boolean(session && !languages[1] && !filter.trim() && !busy && !saving && !renameDraft);
+  const sortableIds = canReorder ? session?.reorderableIds() : undefined;
+  const reorderable = useMemo(() => new Set(sortableIds), [sortableIds]);
 
   const headers = useMemo(() => sessions.map(item => {
     const layout = layouts.find(layout => layout.session === item && layout.snapshot === item?.document && layout.id === entryId);
@@ -130,8 +166,9 @@ function App() {
     setPageRequest({session: target, id: entryId, page});
   }
 
-  function editorSelection(slot: Slot, editor?: EditorView) {
-    redraw();
+  function editorSelection(slot: Slot, editor?: EditorView, mounted = false) {
+    if (slot === active) toolbarUpdates.dispatchEvent(new Event('editor-update'));
+    if (mounted) redraw();
     const target = sessions[slot];
     const layout = layouts.find(item => item.session === target && item.snapshot === target?.document && item.id === entryId);
     if (mode !== 'visual' || !editor?.hasFocus || !target || !layout || !target.document.getEntry(entryId)) return;
@@ -146,9 +183,18 @@ function App() {
     setMessage(text);
     setError(problem);
   }
-  function changed() {
-    redraw();
-    window.editor.setDirty([...sessionMap.current.values()].some(item => item.dirty));
+  function syncDirty() {
+    const dirty = [...sessionMap.current.values()].some(item => item.dirty);
+    if (dirty === dirtySent.current) return;
+    window.editor.setDirty(dirty);
+    dirtySent.current = dirty;
+  }
+
+  function changed(dirtyChanged = true) {
+    if (dirtyChanged) {
+      redraw();
+      syncDirty();
+    }
     if (message && !saving) status('');
   }
 
@@ -157,9 +203,21 @@ function App() {
     setRenameDraft(undefined);
   }
 
-  function focusEntry(id: string) {
-    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('.entry[data-entry-id="' + CSS.escape(id) + '"]')?.focus());
-  }
+  useLayoutEffect(() => {
+    if (!focusRequest) return;
+    const index = visible.indexOf(focusRequest);
+    if (index < 0) {focusEntry(''); return;}
+    explorer.scrollTo(index);
+    const row = explorer.ref.current?.querySelector<HTMLButtonElement>('.entry[data-entry-id="' + CSS.escape(focusRequest) + '"]');
+    if (!row) return;
+    row.focus({preventScroll: true});
+    focusEntry('');
+  }, [focusRequest, visible, explorer.first, explorer.last]);
+
+  useLayoutEffect(() => {
+    const index = visible.indexOf(entries.get(entryId.toLowerCase()) ?? '');
+    if (index >= 0) explorer.scrollTo(index);
+  }, [entryId, primaryIds, secondaryIds]);
 
   async function chooseLanguage(next: ProjectInfo, file: string, slot: Slot, force = false) {
     cancelRename();
@@ -168,7 +226,7 @@ function App() {
       setLanguages(([primary]) => [primary, '']);
       setActive(0);
       const primary = sessionMap.current.get(languages[0]);
-      setEntryId(current => preferredId(primary?.entries().map(entry => entry.id) ?? [], current));
+      setEntryId(current => preferredId(primary?.entryIds() ?? [], current));
       return;
     }
     let selected = force ? undefined : sessionMap.current.get(file);
@@ -184,7 +242,7 @@ function App() {
         return;
       }
     }
-    const ids = selected.entries().map(entry => entry.id);
+    const ids = selected.entryIds();
     setLanguages(previous => slot === 0 ? [file, previous[1] === file ? '' : previous[1]]
       : previous[0] === file ? previous : [previous[0], file]);
     const single = !languages[1] && slot === 0;
@@ -192,20 +250,25 @@ function App() {
     if (!force) setActive(slot);
     setFilter('');
     setAdding(false);
-    window.editor.setDirty([...sessionMap.current.values()].some(item => item.dirty));
+    syncDirty();
     status('');
   }
 
   async function activate(paths: ProjectPaths, nextContext: PreviewContext, keepDrafts = false) {
     cancelRename();
+    const before = performance.now();
     const next = await window.editor.openProject(paths, nextContext);
+    recordTiming('project IPC', performance.now() - before);
+    clearDrag();
+    focusEntry('');
     activeProject.current = next.id;
+    dirtySent.current = false;
     languageRequest.current = languageRequest.current.map(request => request + 1);
     if (keepDrafts) {
       const refreshed = await Promise.allSettled([...sessionMap.current].map(async ([file, session]) => {
         session.replaceResources(await window.editor.readLanguage(next.id, file));
       }));
-      window.editor.setDirty([...sessionMap.current.values()].some(item => item.dirty));
+      syncDirty();
       setProject(next);
       setLayouts([]);
       setPageRequest(undefined);
@@ -216,7 +279,7 @@ function App() {
       return;
     }
     sessionMap.current = new Map();
-    renameHistory.current = {undo: [], redo: []};
+    explorerHistory.current = {undo: [], redo: []};
     setProject(next);
     setLayouts([]);
     setPageRequest(undefined);
@@ -257,19 +320,41 @@ function App() {
     return () => window.removeEventListener('pointerdown', outside);
   }, []);
 
+  async function openMod(recent?: ProjectPaths) {
+    if (busy || saving) return;
+    setBusy(true);
+    try {
+      let paths = recent;
+      if (!paths) {
+        const mod = await window.editor.pickDirectory('mod');
+        if (!mod) return;
+        const content = project?.paths.content ?? preferences.contentPath ?? preferences.recent[0]?.content
+          ?? await window.editor.pickDirectory('content');
+        if (!content) return;
+        paths = {mod, content};
+        if (project?.paths.mod === mod) paths.extras = project.paths.extras;
+      }
+      const sameProject = project?.paths.content === paths.content && project.paths.mod === paths.mod;
+      if (sameProject && JSON.stringify(project.paths.extras ?? []) === JSON.stringify(paths.extras ?? [])) return;
+      if (!sameProject && dirtyCount && !(await window.editor.confirmDiscard())) return;
+      await activate(paths, context, sameProject);
+    } catch (error) {status(cleanError(error), true);}
+    finally {setBusy(false);}
+  }
+
   async function apply(paths: ProjectPaths, nextContext: PreviewContext, proposed: Shortcuts) {
     setSettingsError('');
     setBusy(true);
     try {
       const keys = validatedShortcuts(proposed);
       const sameProject = project?.paths.content === paths.content && project.paths.mod === paths.mod;
-      if (!sameProject || JSON.stringify(project.paths.extras ?? []) !== JSON.stringify(paths.extras ?? [])) {
+      if (paths.mod && (!sameProject || JSON.stringify(project.paths.extras ?? []) !== JSON.stringify(paths.extras ?? []))) {
         if (!sameProject && dirtyCount && !(await window.editor.confirmDiscard())) return;
         await activate(paths, nextContext, sameProject);
       }
-      await window.editor.setContext(nextContext, keys);
+      await window.editor.setContext(nextContext, keys, paths.content || undefined);
       setContext(nextContext);
-      setPreferences(current => ({...current, context: nextContext, shortcuts: keys}));
+      setPreferences(await window.editor.preferences());
       setSettingsOpen(false);
     } catch (error) {setSettingsError(cleanError(error));}
     finally {setBusy(false);}
@@ -303,7 +388,7 @@ function App() {
     setBusy(true);
     try {
       if (session.dirty && !(await window.editor.confirmDiscard('file'))) return;
-      renameHistory.current = {undo: [], redo: []};
+      explorerHistory.current = {undo: [], redo: []};
       await chooseLanguage(project, filename, active, true);
     } catch (error) {status(cleanError(error), true);}
     finally {setBusy(false);}
@@ -363,21 +448,61 @@ function App() {
     focusEntry(id);
   }
 
-  function renameAction(direction: 'undo' | 'redo') {
-    const action = renameHistory.current[direction].at(-1);
-    if (!action || busy || saving || renameDraft) return;
-    const current = direction === 'undo' ? 'after' : 'before';
-    if (action.changes.every(change => change.session.document.text === change[current].text)) return action;
+  function recordExplorerAction(action: ExplorerAction) {
+    const history = explorerHistory.current;
+    history.undo.push(action);
+    if (history.undo.length > 40) history.undo.shift();
+    history.redo = [];
   }
 
-  function undoRename(direction: 'undo' | 'redo') {
-    const action = renameAction(direction);
+  function explorerAction(direction: 'undo' | 'redo') {
+    const action = explorerHistory.current[direction].at(-1);
+    if (!action || busy || saving || renameDraft) return;
+    const current = direction === 'undo' ? 'after' : 'before';
+    if (action.kind === 'rename') {
+      if (action.changes.every(change => change.session.document.text === change[current].text)) return action;
+    } else {
+      const ids = action[current];
+      const members = new Set(ids);
+      const visible = action.session.reorderableIds().filter(id => members.has(id));
+      if (visible.length === ids.length && visible.every((id, index) => id === ids[index])) return action;
+    }
+  }
+
+  function undoExplorer(direction: 'undo' | 'redo') {
+    const action = explorerAction(direction);
     if (!action) return false;
-    const history = renameHistory.current;
+    if (action.kind === 'rename') applyRename(action, direction === 'undo');
+    else {
+      action.session.reorder(direction === 'undo' ? action.before : action.after);
+      changed();
+      if (entryId && session === action.session && !filter.trim()) focusEntry(entryId);
+    }
+    const history = explorerHistory.current;
     history[direction].pop();
     history[direction === 'undo' ? 'redo' : 'undo'].push(action);
-    applyRename(action, direction === 'undo');
+    redraw();
     return true;
+  }
+
+  function clearDrag() {
+    setDraggedId(undefined);
+    setDrop(undefined);
+  }
+
+  function reorderEntry(target: string, afterTarget: boolean) {
+    const id = draggedId;
+    clearDrag();
+    if (!session || !id || !canReorder || !reorderable.has(target) || id === target) return;
+    const before = [...reorderable];
+    const after = before.filter(key => key !== id);
+    after.splice(after.indexOf(target) + Number(afterTarget), 0, id);
+    if (before.every((key, index) => key === after[index])) return;
+    try {
+      session.reorder(after);
+      recordExplorerAction({kind: 'reorder', session, before, after});
+      changed();
+    } catch (error) {status(cleanError(error), true);}
   }
 
   async function submitRename(draft: RenameDraft) {
@@ -421,10 +546,8 @@ function App() {
       for (const [file, item] of loaded) {
         if (changes.some(change => change.session === item)) sessionMap.current.set(file, item);
       }
-      const action = {ids, changes};
-      renameHistory.current.undo.push(action);
-      if (renameHistory.current.undo.length > 40) renameHistory.current.undo.shift();
-      renameHistory.current.redo = [];
+      const action = {kind: 'rename', ids, changes} as const;
+      recordExplorerAction(action);
       setRenameDraft(undefined);
       const slot = languages.indexOf(draft.file);
       if (slot === 0 || slot === 1) setActive(slot);
@@ -445,13 +568,13 @@ function App() {
       const undoDirection = mod && key === 'z' ? (event.shiftKey ? 'redo' : 'undo')
         : (!mac && mod && key === 'y' ? 'redo' : undefined);
       if (undoDirection && !event.altKey && event.target instanceof Element) {
-        const action = renameAction(undoDirection);
-        const id = undoDirection === 'undo' ? action?.ids.to : action?.ids.from;
+        const action = explorerAction(undoDirection);
+        const id = action?.kind === 'rename' ? action.ids[undoDirection === 'undo' ? 'to' : 'from'] : undefined;
         if (action && (event.target.closest('.entry-list') ||
             (event.target.closest('.cm-content') && entryId === id))) {
           event.preventDefault();
           event.stopPropagation();
-          if (!event.repeat) undoRename(undoDirection);
+          if (!event.repeat) undoExplorer(undoDirection);
           return;
         }
       }
@@ -471,7 +594,7 @@ function App() {
     const target = sessions[slot];
     if (!target) return;
     try {
-      target.add(id);
+      target.add(id, entryId);
       setActive(slot);
       setAdding(false);
       setNewId('');
@@ -502,7 +625,11 @@ function App() {
   }
 
   function closeMenu(action: () => void) {
-    if (fileMenu.current) fileMenu.current.open = false;
+    if (fileMenu.current) {
+      fileMenu.current.open = false;
+      const recent = fileMenu.current.querySelector<HTMLDetailsElement>('.recent-projects');
+      if (recent) recent.open = false;
+    }
     action();
   }
 
@@ -511,16 +638,31 @@ function App() {
       <details className="file-menu" ref={fileMenu}>
         <summary>{t("File")} <span aria-hidden="true">⌄</span></summary>
         <div className="file-dropdown">
+          <button disabled={busy || saving} onClick={() => closeMenu(() => void openMod())}>
+            <span>{t('Open…')}</span>
+          </button>
+          {preferences.recent.length > 0 ? <details className="recent-projects">
+            <summary>{t('Open Recent')} <span aria-hidden="true">⌄</span></summary>
+            {preferences.recent.map(paths => <button key={paths.content + '\n' + paths.mod} title={paths.mod}
+              disabled={busy || saving} onClick={() => closeMenu(() => void openMod(paths))}>
+              <span>{paths.mod.split(/[\\/]/).at(-1)}</span>
+            </button>)}
+          </details> : <button disabled><span>{t('Open Recent')}</span></button>}
           <button className="save-button" disabled={!session?.dirty || saving || busy} onClick={() => closeMenu(() => void save())}>
             <span>{t(saving ? 'Saving…' : 'Save')}</span><kbd>{mac ? '⌘S' : 'Ctrl+S'}</kbd>
           </button>
           <button disabled={!dirtyCount || saving || busy} onClick={() => closeMenu(() => void save(true))}>
             <span>{t("Save All")}</span><kbd>{mac ? '⇧⌘S' : 'Ctrl+Shift+S'}</kbd>
           </button>
-          {(['undo', 'redo'] as const).map(direction => renameHistory.current[direction].length ? <button key={direction}
-            disabled={!renameAction(direction)} onClick={() => closeMenu(() => undoRename(direction))}>
-            <span>{t(direction === 'undo' ? 'Undo rename' : 'Redo rename')}</span>
-          </button> : null)}
+          {(['undo', 'redo'] as const).map(direction => {
+            const action = explorerHistory.current[direction].at(-1);
+            if (!action) return null;
+            return <button key={direction} disabled={!explorerAction(direction)}
+              onClick={() => closeMenu(() => undoExplorer(direction))}>
+              <span>{t(action.kind === 'rename' ? (direction === 'undo' ? 'Undo rename' : 'Redo rename')
+                : (direction === 'undo' ? 'Undo reorder' : 'Redo reorder'))}</span>
+            </button>;
+          })}
           <button disabled={!session || busy || saving} onClick={() => closeMenu(() => void reload())}>
             <span>{t("Reload")}</span><kbd>F5</kbd>
           </button>
@@ -545,13 +687,21 @@ function App() {
     </header>
     <main className="workspace" style={{'--left': leftWidth + 'fr', '--right': (1 - leftWidth) + 'fr'} as CSSProperties}>
       <div className="left-workspace" style={{'--top': previewHeight + 'fr', '--bottom': (1 - previewHeight) + 'fr'} as CSSProperties}>
-        <PreviewPane project={project} session={session} snapshot={session?.document}
+        <PreviewPane project={project} session={session}
           id={session?.document.getEntry(entryId) ? entryId : ''} context={previewContext} cursor={cursor} navigate={navigate}
-          language={filename} onPortraits={setPortraits} onLayout={rememberLayout} onPage={setShownPage} requestedPage={pageRequest} other={other && {session: other, snapshot: other.document, label: label(languages[otherSlot])}} />
+          language={filename} onPortraits={setPortraits} onLayout={rememberLayout} onPage={setShownPage} requestedPage={pageRequest} other={other && {session: other, label: label(languages[otherSlot])}} />
         <Separator axis="y" value={previewHeight} onChange={value => setPreviewHeight(clamp(value, 0.31, 0.73))} />
         <section className="explorer panel" aria-label={t("Dialogue ID explorer")}>
           <div className="panel-heading"><h2>{t("Dialogue IDs")}</h2>
-            <button type="button" className="button small" disabled={!session || busy} onClick={() => setAdding(!adding)}><Icon name="add" /> {t("New ID")}</button>
+            <div className="explorer-actions">
+              <button type="button" className="button small" aria-label={t('Locate Current Dialogue')} title={t('Locate Current Dialogue')}
+                disabled={!entryId || !entries.has(entryId.toLowerCase())} onClick={() => {
+                  if (!visible.some(id => id.toLowerCase() === entryId.toLowerCase())) setFilter('');
+                  cancelRename();
+                  focusEntry(entries.get(entryId.toLowerCase())!);
+                }}><Icon name="locate" /></button>
+              <button type="button" className="button small" disabled={!session || busy} onClick={() => setAdding(!adding)}><Icon name="add" /> {t("New ID")}</button>
+            </div>
           </div>
           <div className="search-field"><Icon name="search" />
             <input type="search" aria-label={t("Search dialogue IDs")} placeholder={t("Search IDs…")} value={filter}
@@ -561,19 +711,65 @@ function App() {
             <input autoFocus required value={newId} aria-label={t("New dialogue ID")} placeholder="NEW_DIALOGUE_ID" onChange={event => setNewId(event.target.value)} />
             <button className="button primary" type="submit">{t("Add")}</button>
           </form>}
-          <div className="entry-list">
-            {visible.map(id => {
+          <div className="entry-list" ref={explorer.ref} onScroll={explorer.onScroll}
+            onDragOver={event => {
+              if (!draggedId || !canReorder) return;
+              const list = event.currentTarget;
+              const rect = list.getBoundingClientRect();
+              if (event.clientY < rect.top + 22) list.scrollTop -= 12;
+              else if (event.clientY > rect.bottom - 22) list.scrollTop += 12;
+            }}
+            onKeyDown={event => {
+              if (!(event.target instanceof HTMLButtonElement) || !event.target.dataset.entryId) return;
+              const index = visible.indexOf(event.target.dataset.entryId);
+              const next = ({ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: visible.length - 1} as Record<string, number>)[event.key];
+              if (next === undefined) return;
+              event.preventDefault();
+              const id = visible[Math.max(0, Math.min(visible.length - 1, next))];
+              if (id) focusEntry(id);
+            }}>
+            <div style={{position: 'relative', paddingTop: explorer.before, paddingBottom: explorer.after}}>
+            {mounted.map(id => {
               if (renameDraft?.id.toLowerCase() === id.toLowerCase()) {
                 const update = (patch: Partial<RenameDraft>) => setRenameDraft({...renameDraft, ...patch});
-                return <RenameEntry key={id} name={renameDraft.name} localization={!!languages[1]} allLanguages={renameDraft.all}
+                return <div key={id} ref={explorer.expandedRef}><RenameEntry name={renameDraft.name} localization={!!languages[1]} allLanguages={renameDraft.all}
                   review={renameDraft.review} updateReferences={renameDraft.update} busy={busy} error={diagnostic(renameDraft.error)}
                   setName={name => update({name, error: '', review: undefined, update: false})}
                   setAllLanguages={all => update({all, error: '', review: undefined, update: false})}
                   setUpdateReferences={next => update({update: next})}
-                  save={() => void submitRename(renameDraft)} cancel={() => {cancelRename(); focusEntry(id);}} />;
+                  save={() => void submitRename(renameDraft)} cancel={() => {cancelRename(); focusEntry(id);}} /></div>;
               }
               const missing = languages[1] && languages.filter((_, index) => !sessions[index]?.document.getEntry(id)).map(label).join(', ');
-              return <button key={id} type="button" data-entry-id={id} className={'entry ' + (entryId.toLowerCase() === id.toLowerCase() ? 'selected' : '')}
+              const key = id.toLowerCase();
+              return <button key={id} type="button" data-entry-id={id} draggable={reorderable.has(key)}
+                style={id === pinned ? {position: 'absolute', top: rowTop(draggedIndex, -1, 0), pointerEvents: 'none'} : undefined}
+                tabIndex={id === pinned ? -1 : undefined}
+                className={'entry ' + (entryId.toLowerCase() === key ? 'selected' : '')}
+                data-drop={drop?.id === key ? (drop.after ? 'after' : 'before') : undefined}
+                onDragStart={event => {
+                  if (!reorderable.has(key)) {event.preventDefault(); return;}
+                  setDraggedId(key);
+                  event.dataTransfer.effectAllowed = 'move';
+                  event.dataTransfer.setData('text/plain', id);
+                }}
+                onDragEnd={clearDrag}
+                onDragOver={event => {
+                  if (!draggedId || !reorderable.has(key) || draggedId === key) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                  const bounds = event.currentTarget.getBoundingClientRect();
+                  const after = event.clientY > bounds.top + bounds.height / 2;
+                  if (drop?.id !== key || drop.after !== after) setDrop({id: key, after});
+                }}
+                onDragLeave={event => {
+                  if (drop?.id === key && !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDrop(undefined);
+                }}
+                onDrop={event => {
+                  if (!draggedId || !reorderable.has(key)) return;
+                  event.preventDefault();
+                  const bounds = event.currentTarget.getBoundingClientRect();
+                  reorderEntry(key, event.clientY > bounds.top + bounds.height / 2);
+                }}
                 aria-current={entryId.toLowerCase() === id.toLowerCase() ? 'true' : undefined} onClick={() => {if (!busy) {cancelRename(); setEntryId(id);}}}
                 onDoubleClick={() => beginRename(id)}
                 onKeyDown={event => {
@@ -590,24 +786,26 @@ function App() {
                 </span>
               </button>;
             })}
+            </div>
             {!visible.length && <div className="empty explorer-empty"><strong>{
               t(filter ? 'No matching IDs' : project && !project.languages.length ? 'No dialogue files found'
                 : session ? 'This file has no dialogue IDs' : 'Open an unpacked mod')
             }</strong><span>{!filter && project && !project.languages.length ? t('Add a .txt file in the mod’s Dialog folder, then reopen it.') : ''}</span></div>}
           </div>
-          <footer className="explorer-footer">{filter ? t('{visible} of {total} IDs', {visible: visible.length, total: entries.size})
+          <footer className="explorer-footer" title={t(languages[1] ? 'Switch to one language to reorder dialogue IDs.'
+            : filter.trim() ? 'Clear the search to reorder dialogue IDs.' : 'Drag a dialogue ID to reorder it in the file.')}>{filter ? t('{visible} of {total} IDs', {visible: visible.length, total: entries.size})
             : t(entries.size === 1 ? '{count} ID' : '{count} IDs', {count: entries.size})}</footer>
         </section>
       </div>
       <Separator axis="x" value={leftWidth} onChange={value => setLeftWidth(clamp(value, 0.27, 0.63))} />
       <section className="author-workspace" aria-label={t("Dialogue editors")}>
         <AuthorToolbar view={views[active].current} mode={mode} setMode={setMode} choices={choices} setChoices={setChoices}
-          shortcuts={shortcuts} portraitLibrary={portraits} references={references} />
+          shortcuts={shortcuts} portraitLibrary={portraits} references={references} updates={toolbarUpdates} />
         <div className={'editor-panes' + (languages[1] ? ' dual' : '')}>
           {([0, 1] as const).filter(slot => slot === 0 || languages[1]).map(slot =>
             <EditorPane key={slot} session={sessions[slot]} id={entryId} viewRef={views[slot]} language={languages[slot]}
               mode={mode} uiLocale={language} shortcuts={shortcuts} choices={choices} active={active === slot} onActivate={() => setActive(slot)}
-              onChange={changed} onSelection={editor => editorSelection(slot, editor)} headers={headers[slot]}
+              onChange={changed} onSelection={(editor, mounted) => editorSelection(slot, editor, mounted)} headers={headers[slot]}
               activePage={active === slot ? shownPage : -1} onPage={page => goToPage(slot, page)}
               onVisualEdit={(edit, anchor, view) => {setActive(slot); setWidgetEdit({edit, anchor, view});}} onError={text => status(text, true)} onCreate={() => create(entryId, slot)} />)}
         </div>
@@ -628,4 +826,6 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(process.env.CELESTE_PROFILE === '1'
+  ? <Profiler id="App" onRender={(_id, _phase, duration) => recordTiming('React App', duration)}><App /></Profiler>
+  : <App />);
