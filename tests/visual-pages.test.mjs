@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {compile, readFont, positionAtSource} from '../src/core/dialogue.ts';
 import {LanguageSession} from '../src/renderer/session.ts';
-import {commandSource, editEffect, effectRanges, moveWidget, pageHeaders, widgetDropTarget, widgetProperties} from '../src/renderer/widgets.ts';
+import {commandSource, editEffect, effectRanges, moveWidget, pageHeaders, visualPageAtSelection, widgetDropTarget, widgetProperties} from '../src/renderer/widgets.ts';
 import {commands, planFormat, validatedShortcuts, migrateShortcuts} from '../src/renderer/format.ts';
 
 import {textRuns} from '../src/renderer/runs.ts';
@@ -32,6 +32,51 @@ test('compiler page boundaries map to explicit, source-line, and automatic heade
   const other = nested.projection('ENTRY');
   const hit = pageHeaders(compile(nested.language(), 'ENTRY', font), nested.document.sourceId, other, other.text);
   assert.deepEqual(hit.map(({at, referenced}) => [at, referenced]), [[0, false], [1, true]]);
+});
+
+test('Visual caret stays on the displayed side of source line boundaries at the captured Windows offsets', () => {
+  const session = makeSession('ENTRY=' + 'a'.repeat(55) + '\r\n' + 'b'.repeat(107) + '\n' +
+    'c'.repeat(79) + '\r\n d');
+  const span = session.projection('ENTRY');
+  const {sourceId} = session.document;
+  const narrowGlyphs = new Map([...font.glyphs].map(([id, glyph]) => [id, {...glyph, advance: 4}]));
+  const score = compile(session.language(), 'ENTRY', {...font, glyphs: narrowGlyphs});
+  const headers = pageHeaders(score, sourceId, span, span.text);
+  assert.deepEqual(headers.map(header => header.at), [0, 56, 164, 245]);
+  const mapping = head => positionAtSource(score, sourceId, span.from + span.offsets[head]);
+  for (const [head, next, page] of [[163, 164, 1], [243, 245, 2]]) {
+    const position = mapping(head);
+    assert.equal(position.page, page + 1);
+    assert.equal(score.pages[position.page].boundary.kind, 'source-line');
+    assert.equal(visualPageAtSelection(score, headers, position, {head, assoc: -1, empty: true}), page);
+    assert.equal(visualPageAtSelection(score, headers, mapping(next), {head: next, assoc: 1, empty: true}), page + 1);
+  }
+});
+
+test('Visual boundary association preserves forward navigation, range selection, and referenced pages', () => {
+  const session = makeSession('ENTRY=a{n}b{n}c{n}d{n}e{break}f\ng');
+  const span = session.projection('ENTRY');
+  const {sourceId} = session.document;
+  const score = compile(session.language(), 'ENTRY', font);
+  const headers = pageHeaders(score, sourceId, span, span.text);
+  for (const {at, page, kind} of headers.slice(1)) {
+    const position = positionAtSource(score, sourceId, span.from + span.offsets[at]);
+    assert.equal(position.page, page, kind);
+    assert.equal(visualPageAtSelection(score, headers, position, {head: at, assoc: -1, empty: true}), page - 1, kind);
+    assert.equal(visualPageAtSelection(score, headers, position, {head: at, assoc: 0, empty: true}), page, kind);
+    assert.equal(visualPageAtSelection(score, headers, position, {head: at, assoc: -1, empty: false}), page, kind);
+  }
+  const authored = span.text.indexOf('{break}');
+  const authoredPosition = positionAtSource(score, sourceId, span.from + span.offsets[authored]);
+  assert.equal(visualPageAtSelection(score, headers, authoredPosition, {head: authored, assoc: -1, empty: true}), 1);
+  const inside = makeSession('BASE=c{break}d\nENTRY=a{+BASE}b\n');
+  const projection = inside.projection('ENTRY');
+  const id = inside.document.sourceId;
+  const referencedScore = compile(inside.language(), 'ENTRY', font);
+  const referencedHeaders = pageHeaders(referencedScore, id, projection, projection.text);
+  const reference = referencedScore.sourcePositions.find(position => position.page === 1);
+  assert.ok(referencedHeaders[1].referenced);
+  assert.equal(visualPageAtSelection(referencedScore, referencedHeaders, reference, {head: 1, assoc: -1, empty: true}), reference.page);
 });
 
 test('atomic command moves keep exact source across pages, snap drops, and preserve neighboring bytes', () => {

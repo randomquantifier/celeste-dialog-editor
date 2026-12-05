@@ -1,4 +1,4 @@
-import type {PageBoundary, Origin, Score} from '../core/dialogue.ts';
+import type {PageBoundary, Origin, Score, SourcePosition} from '../core/dialogue.ts';
 import {commands} from './format.ts';
 import type {Command, Effect} from './format.ts';
 
@@ -30,6 +30,20 @@ export function pageHeaders(score: Score, sourceId: string, projection: Projecti
       : after ? projection.editorOffset(Math.min(projection.to, span.to) - projection.from) : token?.from ?? start;
     return [{page: index, at, kind: boundary.kind, referenced}];
   });
+}
+
+export function visualPageAtSelection(score: Score, headers: PageHeader[] | undefined, position: SourcePosition,
+  selection: {head: number; assoc: number; empty: boolean}) {
+  const {page, origin} = position;
+  const boundary = score.pages[page]?.boundary;
+  if (!selection.empty || !boundary || origin.via.length) return page;
+  const header = headers?.find(item => item.page === page);
+  if (!header || header.referenced) return page;
+  // The playback map assigns a break to the new page. The Visual editor
+  // starts that page at its header, on the forward side of the caret.
+  if ((selection.head < header.at && origin === boundary.origin) ||
+      (selection.head === header.at && selection.assoc < 0)) return page - 1;
+  return page;
 }
 
 export function widgetDropTarget(source: string, offset: number): number {

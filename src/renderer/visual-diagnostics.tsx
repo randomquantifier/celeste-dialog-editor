@@ -5,7 +5,7 @@ import type {UiScale} from '../ui-scale.ts';
 import {t} from './language.ts';
 
 type Context = {uiScale: UiScale; activePane: number; previewPage: number; requestedPage?: number};
-type Stage = {kind: 'sourceMapping'; head: number; assoc: number; mappedPage: number | null; insideSourceSpan: boolean;
+type Stage = {kind: 'sourceMapping'; head: number; assoc: number; mappedPage: number | null; selectedPage: number | null; insideSourceSpan: boolean;
     mappedGlyph: boolean; mappedBoundary?: 'explicit' | 'source-line' | 'automatic'; willRequestPage: boolean}
   | {kind: 'pageRequest'; page: number};
 type Point = {x: number; y: number};

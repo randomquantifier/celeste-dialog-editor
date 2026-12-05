@@ -25,7 +25,7 @@ import {validatedShortcuts} from './format.ts';
 import type {Shortcuts} from './format.ts';
 import {preferredId} from './localization.ts';
 import {positionAtSource} from '../core/dialogue.ts';
-import {pageHeaders} from './widgets.ts';
+import {pageHeaders, visualPageAtSelection} from './widgets.ts';
 import {WidgetEditor} from './widget-editor.tsx';
 import type {WidgetSelection} from './widget-editor.tsx';
 import type {PreviewLayout} from './preview.tsx';
@@ -186,20 +186,22 @@ function App() {
     const layout = layouts.find(item => item.session === target && item.snapshot === target?.document && item.id === entryId);
     if (mode !== 'visual' || !editor?.hasFocus || !target || !layout || !target.document.getEntry(entryId)) return;
     const projection = target.projection(entryId);
-    const {head, assoc} = editor.state.selection.main;
+    const selection = editor.state.selection.main;
+    const {head, assoc} = selection;
     const offset = projection.from + projection.offsets[head];
     const position = positionAtSource(layout.score, target.document.sourceId, offset);
-    const willRequestPage = !!position && (slot !== active || position.page !== shownPage);
+    const selectedPage = position && visualPageAtSelection(layout.score, headers[slot], position, selection);
+    const willRequestPage = selectedPage !== undefined && (slot !== active || selectedPage !== shownPage);
     if (visualDiagnostics.enabled) {
       const boundary = position && layout.score.pages[position.page]?.boundary;
       visualDiagnostics.note(editor, {kind: 'sourceMapping', head, assoc,
-        mappedPage: position ? position.page + 1 : null, willRequestPage,
+        mappedPage: position ? position.page + 1 : null, selectedPage: selectedPage === undefined ? null : selectedPage + 1, willRequestPage,
         mappedGlyph: position?.glyph !== undefined,
         mappedBoundary: boundary && boundary.origin === position?.origin ? boundary.kind : undefined,
         insideSourceSpan: !!position && [position.origin.source, ...position.origin.via.map(step => step.source)]
           .some(span => span.sourceId === target.document.sourceId && span.from <= offset && offset < span.to)});
     }
-    if (position && willRequestPage) goToPage(slot, position.page);
+    if (willRequestPage) goToPage(slot, selectedPage);
   }
 
   function redraw() {refresh(count => count + 1);}

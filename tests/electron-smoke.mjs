@@ -26,7 +26,8 @@ const source = '\uFEFF# untouched\r\nMOD_FIRST=[MADELINE left normal]{+SHARED}{n
   'MOD_SECOND=Unrelated {~}dialogue{/~}\nSHARED=Hello there\r\n' +
   'VISUAL_RUNS={big}Alpha bravo charlie{/big} {#red}{>> 2}{*}{!}{~}{big}X{/big}{/~}{/!}{/*}{>>}{#}{n}Next {+SHARED}{.25}' +
   '{break}[MADELINE left normal]Second{n}{~}' + 'long wrapped dialogue '.repeat(7).trimEnd() + '{/~}\r\n' +
-  'RENAME_ME=Before\r\n# retain comment {+RENAME_ME}\nRENAME_REF={+ RENAME_ME}\r\n';
+  'RENAME_ME=Before\r\n# retain comment {+RENAME_ME}\nRENAME_REF={+ RENAME_ME}\r\n' +
+  'VISUAL_BOUNDARY=First card ends here.\n  Second card ends here.\r\n   Third card starts here.\r\n';
 const retiredTheme = {...builtinThemes[0].theme, name: 'Retired custom theme'};
 const retiredAppearance = {selected: 'custom-00000000-0000-0000-0000-000000000001',
   presets: [{id: 'custom-00000000-0000-0000-0000-000000000001', theme: retiredTheme}]};
@@ -341,6 +342,23 @@ try {
   assert.ok(!reportText.includes(root) && !reportText.includes(content));
   await evaluate("document.querySelector('.settings details[open] input[type=checkbox]').click()");
   await button('Close settings');
+  await evaluate("document.querySelector('[data-entry-id=VISUAL_BOUNDARY]').click()");
+  await until("document.querySelector('.preview canvas').dataset.previewEntry === 'VISUAL_BOUNDARY' && !!document.querySelector('.visual-page-header[data-page=\"3\"]')");
+  for (const [line, page] of [['First card ends here.', 1], ['Second card ends here.', 2]]) {
+    await pointer(`.visual-page-header[data-page="${page + 1}"]`);
+    await until(`document.querySelector('.visual-page-header[data-page="${page + 1}"]').hasAttribute('aria-current')`);
+    const end = await textPoint(line, line.length);
+    await clickPoint({x: end.x + 12, y: end.y});
+    await until(`document.querySelector('.visual-page-header[data-page="${page}"]').hasAttribute('aria-current') &&
+      document.querySelector('.panel-meta').textContent.includes(' · ${page} / 3')`);
+    const state = await editorState();
+    assert.equal(state.head, state.source.indexOf(line) + line.length);
+    assert.equal(state.head, state.anchor);
+  }
+  await clickPoint(await textPoint('Third card starts here.', 2));
+  await until("document.querySelector('.visual-page-header[data-page=\"3\"]').hasAttribute('aria-current')");
+  await evaluate("document.querySelector('[data-entry-id=MOD_FIRST]').click()");
+  await until("document.querySelector('.preview canvas').dataset.previewEntry === 'MOD_FIRST' && document.querySelectorAll('.visual-page-header').length === 2");
   const defaultWidth = await evaluate('innerWidth');
   for (const [shortcut, width] of [['-', defaultWidth / .9], ['+', defaultWidth], ['+', defaultWidth / 1.1]]) {
     await key(shortcut, shortcut === '-' ? 'Minus' : 'Equal', modKey, shortcut === '-' ? 189 : 187);
