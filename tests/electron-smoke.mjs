@@ -459,6 +459,32 @@ try {
     assert.equal(icon.strokeWidth, '1.75');
   }
   const commandIconPath = selector => evaluate(`document.querySelector(${JSON.stringify(selector + ' .command-icon path')})?.getAttribute('d')`);
+  async function assertChipGeometry() {
+    const boxes = await evaluate(`(() => {
+      const content = document.querySelector('.visual-pane .cm-content');
+      const style = getComputedStyle(content);
+      return [...content.querySelectorAll('.command-widget')].map(chip => ({
+        fontSize: parseFloat(getComputedStyle(chip).fontSize),
+        expectedSize: Math.min(.86 * parseFloat(style.fontSize), .77 * parseFloat(getComputedStyle(document.documentElement).fontSize)),
+        lift: parseFloat(getComputedStyle(chip).verticalAlign),
+        lineStart: chip.classList.contains('command-line-start'),
+        leadingMargin: parseFloat(getComputedStyle(chip).marginInlineStart),
+        lineHeight: parseFloat(style.lineHeight),
+        chipHeight: chip.getBoundingClientRect().height,
+        gripHeight: chip.querySelector('.command-grip').getBoundingClientRect().height,
+        menuWidth: chip.querySelector('.command-menu').getBoundingClientRect().width,
+      }));
+    })()`);
+    assert.ok(boxes.length >= 4);
+    assert.ok(boxes.some(box => box.lineStart) && boxes.some(box => !box.lineStart));
+    for (const box of boxes) {
+      assert.ok(Math.abs(box.lift - .08 * box.fontSize) < .02, JSON.stringify(box));
+      assert.equal(box.leadingMargin === 0, box.lineStart);
+      assert.ok(Math.abs(box.fontSize - box.expectedSize) < .02, JSON.stringify(box));
+      assert.ok(box.chipHeight <= box.lineHeight && box.gripHeight >= 10 && box.menuWidth >= 10, JSON.stringify(box));
+    }
+  }
+  await assertChipGeometry();
   const lineGrip = 'button[aria-label="Select or move Line break"]';
   assert.equal(await commandIconPath(lineGrip), commandIcons[3].path);
   assert.equal(await commandIconPath('button[aria-label="Select or move Page break"]'), commandIcons[4].path);
@@ -603,12 +629,59 @@ try {
   assert.ok(await evaluate("Boolean(document.querySelector('.visual-size.visual-shake.visual-impact.visual-speed.visual-color'))"));
   await key('z','KeyZ',modKey,90);
   await until("document.querySelectorAll('.attribute-bar.active .attribute-chip').length === 6");
-  await evaluate(`(() => {const color = document.querySelector('.attribute-color input');
-    color.value = '#0000ff'; color.dispatchEvent(new Event('change', {bubbles:true}));})()`);
-  await until("document.querySelector('.attribute-color input')?.defaultValue === '#0000ff'");
+  const readColor = value => `document.querySelector('.attribute-color-button')?.style.getPropertyValue('--attribute-color-value') === '${value}'`;
+  async function openAttributeColor() {
+    await pointer('.attribute-color-button');
+    await until("Boolean(document.querySelector('.color-picker[open]'))");
+  }
+  async function colorField(index, value) {
+    await evaluate(`(() => {
+      const input = document.querySelectorAll('.color-fields input')[${index}];
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+      input.dispatchEvent(new Event('input', {bubbles:true}));
+    })()`);
+  }
+  const beforeColor = await editorState();
+  await openAttributeColor();
+  assert.ok(await evaluate(`(() => {
+    const [hue, saturation, value] = document.querySelectorAll('.color-picker input[type=range]');
+    return getComputedStyle(hue).getPropertyValue('--color-track').includes('#f0f') &&
+      saturation.style.getPropertyValue('--color-track').includes('#ff0000') &&
+      value.style.getPropertyValue('--color-track').includes('#000000');
+  })()`));
+  await evaluate("document.querySelector('.color-hue').focus()");
+  await key('ArrowRight', 'ArrowRight', 0, 39);
+  assert.equal(await evaluate("document.querySelector('.color-hue').value"), '1');
+  await colorField(0, '#00');
+  await until("document.querySelector('.color-picker [type=submit]').disabled");
+  assert.equal(await evaluate("document.querySelector('.color-fields input').value"), '#00');
+  await colorField(0, '#00ff00');
+  await until("document.querySelector('.color-preview').style.color === 'rgb(0, 255, 0)'");
+  assert.deepEqual(await editorState(), beforeColor);
+  await key('Escape','Escape',0,27);
+  await until("!document.querySelector('.color-picker')");
+  assert.deepEqual(await editorState(), beforeColor);
+
+  await openAttributeColor();
+  await choose('Color format', 'RGB');
+  await colorField(0, '0');
+  await colorField(2, '255');
+  await choose('Color format', 'HSL');
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.color-fields input')].map(input => input.value)"), ['240', '100', '50']);
+  await button('Apply');
+  await until(readColor('#0000ff'));
   assert.match((await editorState()).source, /\{# 0000ff\}/);
   await key('z','KeyZ',modKey,90);
-  await until("document.querySelector('.attribute-color input')?.defaultValue === '#ff0000'");
+  await until(readColor('#ff0000'));
+  await key('z','KeyZ',modKey|8,90);
+  await until(readColor('#0000ff'));
+  await openAttributeColor();
+  await button('Clear');
+  await until("!document.querySelector('.attribute-color-button')");
+  await key('z','KeyZ',modKey,90);
+  await until(readColor('#0000ff'));
+  await key('z','KeyZ',modKey,90);
+  await until(readColor('#ff0000'));
 
   await clickPoint(await textPoint('Next ', 5));
   const beforeArrow = await editorState();
@@ -821,6 +894,23 @@ try {
   const dualGeometry = await toolbarGeometry();
   await openAppearance();
   const initialWidth = await evaluate('innerWidth');
+  await choose('UI scale', '200');
+  await until(`Math.abs(innerWidth - ${initialWidth / 2}) < 3`);
+  await assertChipGeometry();
+  await evaluate("document.querySelector('[aria-label=\"Window picker\"]').click()");
+  await until("Boolean(document.querySelector('.color-picker[open]'))");
+  await call('Emulation.setDeviceMetricsOverride', {width:425, height:285, deviceScaleFactor:2, mobile:false});
+  await until(`(() => {
+    const picker = document.querySelector('.color-picker');
+    const rect = picker.getBoundingClientRect(), body = picker.querySelector('.settings-fields');
+    return rect.top >= 0 && rect.bottom <= innerHeight && rect.right <= innerWidth && body.scrollHeight > body.clientHeight;
+  })()`);
+  await colorField(0, '#202030');
+  await pointer('.color-picker [type=submit]');
+  await call('Emulation.clearDeviceMetricsOverride');
+  await until(rootColor('rgb(32, 32, 48)'));
+  await button('Reset Window');
+  await until(rootColor('rgb(18, 18, 18)'));
   await choose('UI scale', '125');
   await until(`Math.abs(innerWidth - ${initialWidth / 1.25}) < 3`);
   await key('0', 'Digit0', modKey, 48);
@@ -844,6 +934,7 @@ try {
   await themeField('Card corner radius', '15');
   await themeField('Border intensity', '55');
   await until("getComputedStyle(document.querySelector('.visual-pane .cm-content')).fontSize === '19px'");
+  await assertChipGeometry();
   await until(`(() => {
     const cards = [...document.querySelectorAll('.source-pane:first-child .visual-page-card')];
     if (cards.length !== 2) return false;
@@ -858,13 +949,25 @@ try {
   assert.deepEqual(await toolbarGeometry(), styledGeometry);
   await call('Emulation.clearDeviceMetricsOverride');
   await until("innerWidth > 850");
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
   if (process.env.CELESTE_EDITOR_SCREENSHOT) {
     const light = await call('Page.captureScreenshot', {format:'png'});
     await writeFile(process.env.CELESTE_EDITOR_SCREENSHOT + '.light.png', Buffer.from(light.data, 'base64'));
   }
   const editBefore = await editorState();
-  await clickPoint(await textPoint('Second page', 3));
-  assert.equal((await editorState()).head, editBefore.source.indexOf('Second page') + 3);
+  const themedPoint = await textPoint('Second page', 3);
+  await clickPoint(themedPoint);
+  assert.equal((await editorState()).head, editBefore.source.indexOf('Second page') + 3, JSON.stringify(await evaluate(`(() => {
+    const {x,y} = ${JSON.stringify(themedPoint)};
+    const view = document.querySelector('.cm-content').cmTile.root.view;
+    const target = document.elementFromPoint(x,y);
+    const caret = document.caretRangeFromPoint(x,y);
+    const block = view.elementAtHeight(y - view.documentTop);
+    return {x,y,target: target?.className, line: target?.closest('.cm-line')?.textContent,
+      mapped: view.posAtCoords({x,y}), native: caret && view.posAtDOM(caret.startContainer,caret.startOffset),
+      block: [block.from, block.to, block.top, block.height], documentTop: view.documentTop, contentHeight: view.contentHeight,
+      scroll: view.scrollDOM.scrollTop, rect: view.scrollDOM.getBoundingClientRect().toJSON()};
+  })()`)));
   await dragText(await textPoint('Second page', 2), await textPoint('Second page', 6));
   assert.equal((await editorState()).selected, 'cond');
   await call('Input.insertText', {text:'–'});

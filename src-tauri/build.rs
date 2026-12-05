@@ -10,6 +10,7 @@ fn main() {
         "set_preferences",
         "set_dirty",
         "confirm_discard",
+        "sync_file_menu",
     ];
     tauri_build::try_build(
         tauri_build::Attributes::new()

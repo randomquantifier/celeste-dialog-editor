@@ -45,6 +45,7 @@ function normalizeBinaryResponse(value: unknown, label: string): ArrayBuffer {
 let generation: string | undefined;
 let dirtyUpdates = Promise.resolve();
 const bridge: EditorBridge = {
+  syncFileMenu: /mac/i.test(navigator.platform) ? menu => command('sync_file_menu', { menu }) : undefined,
   async preferences() {
     const prefs = await command<Awaited<ReturnType<EditorBridge['preferences']>>>('preferences');
     let shortcuts = {};

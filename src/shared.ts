@@ -9,7 +9,10 @@ export type ProjectPaths = {content: string; mod: string; extras?: string[]};
 export type Preferences = {recent: ProjectPaths[]; contentPath?: string; context: PreviewContext; shortcuts?: Shortcuts; shortcutVersion?: number; appearance?: Appearance; appearanceVersion?: number; uiLanguage?: UiLanguage; uiScale?: UiScale};
 export type ProjectInfo = {id: string; paths: ProjectPaths; languages: string[]; manifest: PreviewAssetManifest; dependencyWarnings?: string[]; discoveryLog?: string[]};
 export type LanguageFiles = {sourceId: string; bytes: Uint8Array; revision: string; vanilla?: Uint8Array; vanillaId: string; resourceNotes?: string[]; dependencies?: {sourceId: string; label?: string; bytes: Uint8Array}[]};
+export type FileMenuItem = {id: string; label: string; enabled: boolean};
+export type FileMenu = {title: string; items: FileMenuItem[]; recent: FileMenuItem[]};
 export type EditorBridge = {
+  syncFileMenu?(menu: FileMenu): Promise<void>;
   preferences(): Promise<Preferences>;
   pickDirectory(kind: 'content' | 'mod'): Promise<string | undefined>;
   pickResource(kind: 'folder' | 'zip'): Promise<string | undefined>;

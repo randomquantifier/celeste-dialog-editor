@@ -7,6 +7,7 @@ import {formatSelection, insertCommand} from './editor.tsx';
 import type {FormatChoices} from './editor.tsx';
 import {analyzeDocument, defaultShortcuts, effectLabels, switches, valueAt} from './format.ts';
 import type {Shortcuts} from './format.ts';
+import {ColorPicker} from './color-picker.tsx';
 import {speedIconPath} from './speed-icon.ts';
 import {Icon} from './ui.tsx';
 import {anchorHint, anchorPositions, commandSource} from './widgets.ts';
@@ -28,6 +29,7 @@ export function AuthorToolbar({view, mode, setMode, choices, setChoices, shortcu
   portraitLibrary?: PortraitLibrary; references?: ReferenceLibrary; updates: EventTarget;
 }) {
   const [picker, setPicker] = useState<Picker>();
+  const [colorTarget, setColorTarget] = useState<{view: EditorView; state: EditorView['state']; original: string; initial: string}>();
   const [, refresh] = useState(0);
   useEffect(() => {
     const update = () => refresh(count => count + 1);
@@ -43,18 +45,27 @@ export function AuthorToolbar({view, mode, setMode, choices, setChoices, shortcu
   }
   function insert(source: string) {if (view) insertCommand(view, source);}
   function closePicker() {
+    const target = colorTarget?.view ?? view;
+    setColorTarget(undefined);
     setPicker(undefined);
-    requestAnimationFrame(() => {if (view?.dom.isConnected) view.focus();});
+    requestAnimationFrame(() => {if (target?.dom.isConnected) target.focus();});
   }
   function switchMode(next: 'source' | 'visual') {
     setMode(next);
     view?.focus();
   }
   function apply(kind: Picker, value: string) {
-    if (kind === 'color' || kind === 'speed') {
+    if (kind === 'speed') {
       if (value) setChoices({...choices, [kind]: value});
       if (view) formatSelection(view, kind, value, false);
     } else insert(value);
+    closePicker();
+  }
+  function applyColor(value: string) {
+    if (colorTarget?.view.dom.isConnected && colorTarget.state.doc === colorTarget.view.state.doc) {
+      if (value) setChoices({...choices, color: value});
+      formatSelection(colorTarget.view, 'color', value, false, colorTarget.state.selection.main);
+    }
     closePicker();
   }
   return <div className="authoring">
@@ -76,7 +87,12 @@ export function AuthorToolbar({view, mode, setMode, choices, setChoices, shortcu
                 </span>}
               {t(effectLabels[effect])}
             </button>)}
-          <button className="button small" disabled={!view} aria-pressed={Boolean(style?.color.length)} title={hint('color')} onClick={() => setPicker('color')}>
+          <button className="button small" disabled={!view} aria-pressed={Boolean(style?.color.length)} title={hint('color')} onClick={() => {
+            if (!view) return;
+            const original = style?.color.at(-1) ?? '';
+            setColorTarget({view, state: view.state, original, initial: original || choices.color});
+            setPicker('color');
+          }}>
             <i className="color-swatch" style={{background: style?.color.at(-1) ?? choices.color}} /> {t("Color")}
           </button>
           <button type="button" className="button small text-speed-tool" disabled={!view} aria-pressed={Boolean(style?.speed)}
@@ -97,13 +113,15 @@ export function AuthorToolbar({view, mode, setMode, choices, setChoices, shortcu
       </div>
     </div>
     {picker === 'reference' ? <ReferencePicker library={references} close={closePicker} apply={value => apply('reference', value)} />
-      : picker && <CommandPicker key={picker} picker={picker} library={portraitLibrary}
-      initial={picker === 'color' ? style?.color.at(-1) ?? choices.color : picker === 'speed' ? style?.speed || choices.speed : ''}
-      close={closePicker} apply={value => apply(picker, value)} />}
+      : picker === 'color' && colorTarget ? <ColorPicker title={t('Text color')} initial={colorTarget.initial} original={colorTarget.original}
+        previewText={colorTarget.state.sliceDoc(colorTarget.state.selection.main.from, Math.min(colorTarget.state.selection.main.to, colorTarget.state.selection.main.from + 140))}
+        apply={applyColor} clear={() => applyColor('')} close={closePicker} />
+      : picker && picker !== 'color' && <CommandPicker key={picker} picker={picker} library={portraitLibrary}
+        initial={picker === 'speed' ? style?.speed || choices.speed : ''} close={closePicker} apply={value => apply(picker, value)} />}
   </div>;
 }
 
-const labels: Record<Exclude<Picker, 'reference'>, string> = {portrait: 'Portrait', color: 'Text color', speed: 'Text speed', wait: 'Wait', anchor: 'Anchor'};
+const labels: Record<Exclude<Picker, 'reference' | 'color'>, string> = {portrait: 'Portrait', speed: 'Text speed', wait: 'Wait', anchor: 'Anchor'};
 
 export function PortraitFields({library, portrait, setPortrait, compact = false}: {
   library?: PortraitLibrary; portrait: Properties; setPortrait: (value: Properties) => void; compact?: boolean;
@@ -153,7 +171,7 @@ export function AnchorField({value, onChange}: {value: string; onChange: (value:
 }
 
 function CommandPicker({picker, library, initial, close, apply}: {
-  picker: Exclude<Picker, 'reference'>; library?: PortraitLibrary; initial: string;
+  picker: Exclude<Picker, 'reference' | 'color'>; library?: PortraitLibrary; initial: string;
   close: () => void; apply: (value: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -171,7 +189,6 @@ function CommandPicker({picker, library, initial, close, apply}: {
       const source = commandSource({...portrait, value: portrait.value.toUpperCase()});
       if (source) apply(source);
     }
-    if (picker === 'color') apply(value);
     if (picker === 'speed' && Number(value) > 0) apply(String(Number(value)));
     if (picker === 'wait' && Number(value) >= 0) apply('{' + Number(value) + '}');
     if (picker === 'anchor') {
@@ -182,22 +199,21 @@ function CommandPicker({picker, library, initial, close, apply}: {
   return <dialog ref={dialog} className="settings command-picker" aria-label={t(labels[picker])} onCancel={event => {event.preventDefault(); close();}}>
     <form onSubmit={event => {event.preventDefault(); submit();}}>
       <div className="dialog-title"><h2 className="command-heading">
-        {picker !== 'color' && picker !== 'speed' && <CommandIcon name={picker} />}{t(labels[picker])}
+        {picker !== 'speed' && <CommandIcon name={picker} />}{t(labels[picker])}
       </h2><button type="button" className="icon-button" aria-label={t("Close picker")} onClick={close}><Icon name="close" /></button></div>
       <div className="settings-fields">
         {picker === 'portrait' && <PortraitFields library={library} portrait={portrait} setPortrait={setPortrait} />}
-        {picker === 'color' && <label>{t("Color")}<input type="color" value={value} onChange={event => setValue(event.target.value)} /></label>}
         {(picker === 'speed' || picker === 'wait') && <label>{t(picker === 'speed' ? 'Speed multiplier' : 'Seconds')}
           <input type="number" required autoFocus step="any" min={picker === 'speed' ? '0.01' : '0'} value={value} onChange={event => setValue(event.target.value)} />
         </label>}
         {picker === 'anchor' && <AnchorField value={value} onChange={setValue} />}
       </div>
       <div className="dialog-actions">
-        {(picker === 'color' || picker === 'speed') && <button className="button" type="button" onClick={() => apply('')}>{t("Clear")}</button>}
+        {picker === 'speed' && <button className="button" type="button" onClick={() => apply('')}>{t("Clear")}</button>}
         {picker === 'portrait' && <button className="button" type="button" onClick={() => apply('{portrait none}')}>{t("Clear portrait")}</button>}
         <button type="button" className="button" onClick={close}>{t("Cancel")}</button>
         <button className="button primary" disabled={picker === 'portrait' && !portrait.value}
-          type="submit">{t(picker === 'color' || picker === 'speed' ? 'Apply' : 'Insert')}</button>
+          type="submit">{t(picker === 'speed' ? 'Apply' : 'Insert')}</button>
       </div>
     </form>
   </dialog>;

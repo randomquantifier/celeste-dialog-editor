@@ -1,3 +1,4 @@
+import {ColorPicker} from './color-picker.tsx';
 import {diagnostic, t} from './language.ts';
 import {useEffect, useRef, useState} from 'react';
 import {builtinThemes, defaultAppearance, colorKeys, colorLabels, hexColor, maxPresets, maxThemeBytes,
@@ -20,11 +21,12 @@ function ColorControl({label, color, base, change}: {
   label: string; color: string; base: string; change: (value: string) => void;
 }) {
   const [hex, setHex] = useState(color);
+  const [picker, setPicker] = useState(false);
   useEffect(() => setHex(color), [color]);
   return <div className="theme-color">
     <span>{t(label)}</span>
-    <input type="color" aria-label={t('{label} picker', {label: t(label)})} value={color}
-      onChange={event => change(event.target.value)} />
+    <button type="button" className="button small theme-color-button" aria-label={t('{label} picker', {label: t(label)})}
+      style={{backgroundColor: color}} onClick={() => setPicker(true)} />
     <input className="theme-hex" aria-label={t('{label} hex', {label: t(label)})} value={hex} spellCheck={false} maxLength={7}
       onChange={event => {
         const value = event.target.value;
@@ -35,6 +37,10 @@ function ColorControl({label, color, base, change}: {
       onBlur={() => setHex(color)} />
     <button type="button" className="button small" disabled={color === base} aria-label={t('Reset {label}', {label: t(label)})}
       onClick={() => change(base)}>{t("Reset")}</button>
+    {picker && <ColorPicker title={t(label)} initial={color} close={() => setPicker(false)} apply={value => {
+      change(value);
+      setPicker(false);
+    }} />}
   </div>;
 }
 

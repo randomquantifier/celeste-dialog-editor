@@ -5,11 +5,13 @@ import {defaultKeymap, history, historyField, historyKeymap, isolateHistory} fro
 import {Compartment, EditorState, Prec, Transaction} from '@codemirror/state';
 import {Decoration, EditorView, keymap, lineNumbers, MatchDecorator, ViewPlugin} from '@codemirror/view';
 import type {ViewUpdate} from '@codemirror/view';
-import {useLayoutEffect, useRef} from 'react';
+import {useLayoutEffect, useRef, useState} from 'react';
 import type {RefObject} from 'react';
 import type {LanguageSession} from './session.ts';
 import {defaultShortcuts, effects, planFormat} from './format.ts';
 import type {Effect, Shortcuts} from './format.ts';
+import {ColorPicker} from './color-picker.tsx';
+import type {AttributeColor} from './attributes.ts';
 import {pageLayout, refreshVisualLabels, visualMode} from './visual.ts';
 import type {PageHeader, VisualEdit} from './widgets.ts';
 import type {UiLanguage} from '../i18n.ts';
@@ -79,9 +81,9 @@ export function applyEditorRename(session: LanguageSession, document: DialogueDo
 
 export type FormatChoices = {color: string; speed: string};
 
-export function formatSelection(view: EditorView, effect: Effect, value?: string | boolean, toggle = true) {
+export function formatSelection(view: EditorView, effect: Effect, value?: string | boolean, toggle = true,
+  {anchor, head} = view.state.selection.main) {
   if (view.composing || view.compositionStarted) return false;
-  const {anchor, head} = view.state.selection.main;
   return formatRange(view, anchor, head, effect, value, toggle);
 }
 
@@ -119,8 +121,10 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
   const languageAttributes = useRef(new Compartment());
   const presentation = useRef(new Compartment());
   const shortcutKeys = useRef(new Compartment());
+  const [attributeColor, setAttributeColor] = useState<AttributeColor>();
   const visual = useRef<ReturnType<typeof visualMode> | null>(null);
   if (!visual.current) visual.current = visualMode({
+    openColor: setAttributeColor,
     previewPage: page => latest.current.onPage(page),
     edit: (edit, anchor, view) => latest.current.onVisualEdit(edit, anchor, view),
     attribute: (view, run, effect, value) => {
@@ -208,6 +212,13 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
     viewRef.current?.dispatch({effects: [languageAttributes.current.reconfigure(contentLabels()), refreshVisualLabels.of(null)]});
   }, [uiLocale, viewRef]);
 
+  function closeAttributeColor(value?: string) {
+    const current = attributeColor;
+    setAttributeColor(undefined);
+    if (value !== undefined) current?.apply(value);
+    requestAnimationFrame(() => {if (current?.view.dom.isConnected) current.view.focus();});
+  }
+
   return <section className={'editor panel source-pane' + (mode === 'visual' ? ' visual-pane' : '') + (active ? ' active-pane' : '')}
     aria-label={t('{name} editing area', {name: language || t('Dialogue')})} onFocusCapture={onActivate} onPointerDown={onActivate}>
     <div className="panel-heading"><h2>{language.replace(/\.txt$/i, '') || t('Source')}</h2>{id && <code>{id}=</code>}</div>
@@ -221,5 +232,7 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
       <span>{t(active ? 'Preview language' : 'Celeste Dialog')}{session?.dirty && ' · ' + t('Unsaved')}</span>
       <span>{session?.document.encoding.toUpperCase() ?? '–'}{session?.document.hasBom && ' BOM'}</span>
     </footer>
+    {attributeColor && <ColorPicker title={t('Text color')} initial={attributeColor.initial} previewText={attributeColor.previewText}
+      apply={closeAttributeColor} clear={() => closeAttributeColor('')} close={() => closeAttributeColor()} />}
   </section>;
 }

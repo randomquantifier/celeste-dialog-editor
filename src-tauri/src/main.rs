@@ -24,7 +24,8 @@ use tauri_plugin_dialog::{
 type Result<T> = std::result::Result<T, String>;
 const DEFAULT_UI_SCALE: u64 = 100;
 const UI_SCALES: [u64; 8] = [75, 90, 100, 110, 125, 150, 175, 200];
-const OPEN_PROJECT_MENU_ID: &str = "open-project";
+#[cfg(target_os = "macos")]
+const FILE_MENU_ID: &str = "editor-file";
 
 fn valid_ui_scale(value: &Value) -> Option<u64> {
     value.as_u64().filter(|scale| UI_SCALES.contains(scale))
@@ -564,40 +565,35 @@ fn product_name(chinese: bool) -> &'static str {
 }
 
 fn apply_branding(app: &AppHandle, chinese: bool) -> tauri::Result<()> {
-    use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
     let name = product_name(chinese);
-    let menu = Menu::default(app)?;
-    let items = menu.items()?;
-    // Tauri's default macOS menu begins with the application submenu.
-    // Other desktops expose About in Help.
     #[cfg(target_os = "macos")]
-    let container = items.first().and_then(|item| item.as_submenu());
-    #[cfg(not(target_os = "macos"))]
-    let container = items
-        .iter()
-        .find(|item| item.id().as_ref() == tauri::menu::HELP_SUBMENU_ID)
-        .and_then(|item| item.as_submenu());
-    if let Some(container) = container {
-        let title = if chinese {
-            format!("关于{name}")
-        } else {
-            format!("About {name}")
+    {
+        use tauri::menu::{AboutMetadata, Menu, PredefinedMenuItem, Submenu};
+        let existing = app.menu();
+        let menu = match &existing {
+            Some(menu) => menu.clone(),
+            None => Menu::default(app)?,
         };
-        let about = PredefinedMenuItem::about(
-            app,
-            Some(&title),
-            Some(AboutMetadata {
-                name: Some(name.into()),
-                version: Some(app.package_info().version.to_string()),
-                icon: app.default_window_icon().cloned(),
-                ..Default::default()
-            }),
-        )?;
-        container.remove_at(0)?;
-        container.insert(&about, 0)?;
-        #[cfg(target_os = "macos")]
-        {
+        let items = menu.items()?;
+        if let Some(container) = items.first().and_then(|item| item.as_submenu()) {
+            let title = if chinese {
+                format!("关于{name}")
+            } else {
+                format!("About {name}")
+            };
+            let about = PredefinedMenuItem::about(
+                app,
+                Some(&title),
+                Some(AboutMetadata {
+                    name: Some(name.into()),
+                    version: Some(app.package_info().version.to_string()),
+                    icon: app.default_window_icon().cloned(),
+                    ..Default::default()
+                }),
+            )?;
             container.set_text(name)?;
+            container.remove_at(0)?;
+            container.insert(&about, 0)?;
             let hide = if chinese {
                 format!("隐藏{name}")
             } else {
@@ -608,37 +604,105 @@ fn apply_branding(app: &AppHandle, chinese: bool) -> tauri::Result<()> {
             } else {
                 format!("Quit {name}")
             };
-            // Retain the default Services, Hide Others and keyboard accelerators.
             container.remove_at(4)?;
             container.insert(&PredefinedMenuItem::hide(app, Some(&hide))?, 4)?;
             container.remove_at(7)?;
             container.insert(&PredefinedMenuItem::quit(app, Some(&quit))?, 7)?;
         }
+        if menu.get(FILE_MENU_ID).is_none() {
+            if let Some(index) = items.iter().position(|item| {
+                item.as_submenu()
+                    .is_some_and(|submenu| submenu.text().is_ok_and(|title| title == "File"))
+            }) {
+                menu.remove_at(index)?;
+            }
+            let title = if chinese { "文件" } else { "File" };
+            menu.insert(&Submenu::with_id(app, FILE_MENU_ID, title, true)?, 1)?;
+            app.set_menu(menu)?;
+        }
     }
-    let file_title = if chinese { "文件" } else { "File" };
-    let open = MenuItem::with_id(
-        app,
-        OPEN_PROJECT_MENU_ID,
-        if chinese { "打开…" } else { "Open…" },
-        true,
-        Some("CmdOrCtrl+O"),
-    )?;
-    if let Some(file) = items
-        .iter()
-        .filter_map(|item| item.as_submenu())
-        .find(|submenu| submenu.text().is_ok_and(|title| title == "File"))
-    {
-        file.set_text(file_title)?;
-        file.insert(&open, 0)?;
-    } else {
-        menu.prepend(&Submenu::with_items(app, file_title, true, &[&open])?)?;
-    }
-    app.set_menu(menu)?;
     if let Some(window) = app.get_webview_window("main") {
         window.set_title(name)?;
     }
     Ok(())
 }
+
+#[cfg(target_os = "macos")]
+#[derive(Deserialize)]
+struct FileMenuItem {
+    id: String,
+    label: String,
+    enabled: bool,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Deserialize)]
+struct FileMenu {
+    title: String,
+    items: Vec<FileMenuItem>,
+    recent: Vec<FileMenuItem>,
+}
+
+#[cfg(target_os = "macos")]
+fn file_accelerator(id: &str) -> Option<&'static str> {
+    match id {
+        "open" => Some("Cmd+O"),
+        "save" => Some("Cmd+S"),
+        "save-all" => Some("Cmd+Shift+S"),
+        "reload" => Some("F5"),
+        "settings" => Some("Cmd+Comma"),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn sync_file_menu(app: AppHandle, menu: FileMenu) -> Result<()> {
+    use tauri::menu::{MenuItem, PredefinedMenuItem, Submenu};
+    let root = app.menu().ok_or("Missing application menu.")?;
+    let current = root.get(FILE_MENU_ID).ok_or("Missing File menu.")?;
+    let file = current.as_submenu().ok_or("Invalid File menu.")?;
+    let make_item = |item: FileMenuItem| {
+        MenuItem::with_id(
+            &app,
+            format!("editor-file:{}", item.id),
+            item.label,
+            item.enabled,
+            file_accelerator(&item.id),
+        )
+    };
+    let run = || -> tauri::Result<()> {
+        let mut recent = Some(menu.recent);
+        file.set_text(&menu.title)?;
+        for _ in file.items()? {
+            file.remove_at(0)?;
+        }
+        for item in menu.items {
+            if item.id == "recent" {
+                let group = Submenu::new(&app, item.label, item.enabled)?;
+                for entry in recent.take().unwrap_or_default() {
+                    group.append(&make_item(entry)?)?;
+                }
+                file.append(&group)?;
+            } else {
+                file.append(&make_item(item)?)?;
+            }
+        }
+        let close = if menu.title == "文件" {
+            "关闭窗口"
+        } else {
+            "Close Window"
+        };
+        file.append(&PredefinedMenuItem::separator(&app)?)?;
+        file.append(&PredefinedMenuItem::close_window(&app, Some(close))?)?;
+        Ok(())
+    };
+    run().map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn sync_file_menu() {}
 
 fn create_window(app: &AppHandle) -> tauri::Result<()> {
     let state = app.state::<Mutex<Editor>>();
@@ -699,13 +763,16 @@ fn main() {
             save_language,
             set_preferences,
             set_dirty,
-            confirm_discard
+            confirm_discard,
+            sync_file_menu
         ])
         .on_menu_event(|app, event| {
-            if event.id().as_ref() == OPEN_PROJECT_MENU_ID {
+            if let Some(id) = event.id().as_ref().strip_prefix("editor-file:") {
                 if let Some(window) = app.get_webview_window("main") {
-                    // The renderer owns the Open workflow and its in-flight guard.
-                    let _ = window.eval("window.dispatchEvent(new Event('editor-open-project'))");
+                    let detail = json!(id);
+                    let _ = window.eval(format!(
+                        "window.dispatchEvent(new CustomEvent('editor-file-action', {{detail: {detail}}}))"
+                    ));
                 }
             }
         })

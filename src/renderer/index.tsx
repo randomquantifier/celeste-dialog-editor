@@ -35,6 +35,7 @@ import {cleanError, Icon, ProjectSettings, Separator} from './ui.tsx';
 import {rowTop, useVirtualRows} from './virtual-rows.ts';
 import {recordTiming} from '../core/performance.ts';
 import {useVisualDiagnostics} from './visual-diagnostics.tsx';
+import {version} from '../../package.json';
 import './styles.css';
 
 declare global { interface Window {editor: EditorBridge} }
@@ -42,7 +43,6 @@ declare global { interface Window {editor: EditorBridge} }
 type Slot = 0 | 1;
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 const mac = /mac/i.test(navigator.platform);
-const win = /win/i.test(navigator.platform);
 const label = (file: string) => file.replace(/\.txt$/i, '');
 
 type RenameDraft = {
@@ -119,6 +119,7 @@ function App() {
   const languageRequest = useRef([0, 0]);
   const activeProject = useRef<string | undefined>(undefined);
   const fileMenu = useRef<HTMLDetailsElement>(null);
+  const [nativeFileReady, setNativeFileReady] = useState(false);
   const shortcuts = useMemo(() => preferences.shortcuts ?? {}, [preferences.shortcuts]);
   const previewContext = useMemo(() => ({
     ...context, playerName: context.playerName || 'Madeline',
@@ -377,10 +378,6 @@ function App() {
     }
   }
 
-  function openProject() {
-    closeMenu(() => void openMod());
-  }
-
   function changeUiScale(scale: UiScale) {
     pendingScale.current = scale;
     setUiScale(scale);
@@ -633,7 +630,7 @@ function App() {
           event.preventDefault();
           event.stopPropagation();
           if (!event.repeat) {
-            if (open) openProject();
+            if (open) {if (!nativeFileReady) runFileAction('open');}
             else if (zoom !== undefined) {
               const next = stepUiScale(pendingScale.current, zoom);
               if (next !== pendingScale.current || scaleError) changeUiScale(next);
@@ -656,19 +653,18 @@ function App() {
           return;
         }
       }
-      const settings = (mod && key === ',') || (win && event.metaKey && key === 'i');
+      const settings = mod && key === ',';
       if (!(mod && key === 's') && key !== 'f5' && !settings) return;
       event.preventDefault();
-      if (event.repeat) return;
-      if (settings) openSettings();
-      else if (key === 'f5') void reload();
-      else void save(event.shiftKey);
+      if (event.repeat || nativeFileReady) return;
+      runFileAction(settings ? 'settings' : key === 'f5' ? 'reload' : event.shiftKey ? 'save-all' : 'save');
     }
     window.addEventListener('keydown', keyboard, true);
-    window.addEventListener('editor-open-project', openProject);
+    const nativeAction = (event: Event) => runFileAction((event as CustomEvent<string>).detail);
+    window.addEventListener('editor-file-action', nativeAction);
     return () => {
       window.removeEventListener('keydown', keyboard, true);
-      window.removeEventListener('editor-open-project', openProject);
+      window.removeEventListener('editor-file-action', nativeAction);
     };
   });
 
@@ -715,45 +711,71 @@ function App() {
     action();
   }
 
+  const available = !busy && !saving;
+  const canEditFromMenu = available && !settingsOpen && !widgetEdit;
+  const storedRecents = useMemo(() => preferences.recent.map(paths => ({
+    paths, id: 'recent-' + crypto.randomUUID(),
+  })), [preferences.recent]);
+  const recentActions = storedRecents.map(({paths, id}) => ({
+    id, label: paths.mod.split(/[\\/]/).at(-1) || paths.mod, path: paths.mod, enabled: available, run: () => void openMod(paths),
+  }));
+  const fileActions: {id: string; label: string; enabled: boolean; hint?: string; run?: () => void}[] = [
+    {id: 'open', label: t('Open…'), enabled: available, run: () => void openMod(), hint: mac ? '⌘O' : 'Ctrl+O'},
+    {id: 'recent', label: t('Open Recent'), enabled: available && recentActions.length > 0},
+    {id: 'refresh', label: t('Refresh resources'), enabled: canEditFromMenu && !!project, run: () => void refreshResources()},
+    {id: 'save', label: t(saving ? 'Saving…' : 'Save'), enabled: canEditFromMenu && !!session?.dirty, run: () => void save(), hint: mac ? '⌘S' : 'Ctrl+S'},
+    {id: 'save-all', label: t('Save All'), enabled: canEditFromMenu && !!dirtyCount, run: () => void save(true), hint: mac ? '⇧⌘S' : 'Ctrl+Shift+S'},
+    ...(['undo', 'redo'] as const).flatMap(direction => {
+      const action = explorerHistory.current[direction].at(-1);
+      if (!action) return [];
+      const label = action.kind === 'rename' ? (direction === 'undo' ? 'Undo rename' : 'Redo rename')
+        : (direction === 'undo' ? 'Undo reorder' : 'Redo reorder');
+      return [{id: direction, label: t(label), enabled: canEditFromMenu && !!explorerAction(direction), run: () => undoExplorer(direction)}];
+    }),
+    {id: 'reload', label: t('Reload'), enabled: canEditFromMenu && !!session, run: () => void reload(), hint: 'F5'},
+    {id: 'settings', label: t('Settings'), enabled: canEditFromMenu, run: openSettings, hint: mac ? '⌘,' : 'Ctrl+,'},
+    ...(!mac && '__TAURI_INTERNALS__' in window ? [{
+      id: 'about', label: t('About'), enabled: available, run: () => window.alert(t('Celeste Dialogue Editor') + ' ' + version),
+    }] : []),
+  ];
+
+  function runFileAction(id: string) {
+    if (id !== 'open' && !id.startsWith('recent-') && document.querySelector('.command-picker[open]')) return;
+    const action = fileActions.find(item => item.id === id) ?? recentActions.find(item => item.id === id);
+    if (action?.enabled && action.run) closeMenu(action.run);
+  }
+
+  const serializedMenu = JSON.stringify({title: t('File'),
+    items: fileActions.map(({id, label, enabled}) => ({id, label, enabled})),
+    recent: recentActions.map(({id, label, path, enabled}) => ({
+      id, label: recentActions.some(item => item.id !== id && item.label === label) ? path : label, enabled,
+    })),
+  });
+  const menuSync = useRef(Promise.resolve());
+  useEffect(() => {
+    const sync = window.editor.syncFileMenu;
+    if (!sync) return;
+    menuSync.current = menuSync.current.then(() => sync(JSON.parse(serializedMenu)))
+      .then(() => setNativeFileReady(true), error => {
+        setNativeFileReady(false);
+        console.error(error);
+      });
+  }, [serializedMenu]);
+
   return <div className="app-shell">
     <header className="toolbar">
       <details className="file-menu" ref={fileMenu}>
         <summary>{t("File")} <span aria-hidden="true">⌄</span></summary>
         <div className="file-dropdown">
-          <button disabled={busy || saving} onClick={openProject} aria-keyshortcuts={mac ? 'Meta+O' : 'Control+O'}>
-            <span>{t('Open…')}</span><kbd>{mac ? '⌘O' : 'Ctrl+O'}</kbd>
-          </button>
-          {preferences.recent.length > 0 ? <details className="recent-projects">
-            <summary>{t('Open Recent')} <span aria-hidden="true">⌄</span></summary>
-            {preferences.recent.map(paths => <button key={paths.content + '\n' + paths.mod} title={paths.mod}
-              disabled={busy || saving} onClick={() => closeMenu(() => void openMod(paths))}>
-              <span>{paths.mod.split(/[\\/]/).at(-1)}</span>
+          {fileActions.map(({id, label, enabled, hint}) => id === 'recent' && recentActions.length ? <details className="recent-projects" key={id}>
+            <summary>{label} <span aria-hidden="true">⌄</span></summary>
+            {recentActions.map(item => <button key={item.id} title={item.path} disabled={!item.enabled} onClick={() => runFileAction(item.id)}>
+              <span>{item.label}</span>
             </button>)}
-          </details> : <button disabled><span>{t('Open Recent')}</span></button>}
-          <button disabled={!project || busy || saving} onClick={() => closeMenu(() => void refreshResources())}>
-            <span>{t('Refresh resources')}</span>
-          </button>
-          <button className="save-button" disabled={!session?.dirty || saving || busy} onClick={() => closeMenu(() => void save())}>
-            <span>{t(saving ? 'Saving…' : 'Save')}</span><kbd>{mac ? '⌘S' : 'Ctrl+S'}</kbd>
-          </button>
-          <button disabled={!dirtyCount || saving || busy} onClick={() => closeMenu(() => void save(true))}>
-            <span>{t("Save All")}</span><kbd>{mac ? '⇧⌘S' : 'Ctrl+Shift+S'}</kbd>
-          </button>
-          {(['undo', 'redo'] as const).map(direction => {
-            const action = explorerHistory.current[direction].at(-1);
-            if (!action) return null;
-            return <button key={direction} disabled={!explorerAction(direction)}
-              onClick={() => closeMenu(() => undoExplorer(direction))}>
-              <span>{t(action.kind === 'rename' ? (direction === 'undo' ? 'Undo rename' : 'Redo rename')
-                : (direction === 'undo' ? 'Undo reorder' : 'Redo reorder'))}</span>
-            </button>;
-          })}
-          <button disabled={!session || busy || saving} onClick={() => closeMenu(() => void reload())}>
-            <span>{t("Reload")}</span><kbd>F5</kbd>
-          </button>
-          <button disabled={busy || saving} onClick={() => closeMenu(openSettings)}>
-            <span>{t("Settings")}</span><kbd>{mac ? '⌘,' : win ? 'Win+I' : 'Ctrl+,'}</kbd>
-          </button>
+          </details> : <button key={id} disabled={!enabled} className={id === 'save' ? 'save-button' : undefined}
+            onClick={() => runFileAction(id)} aria-keyshortcuts={id === 'open' ? (mac ? 'Meta+O' : 'Control+O') : undefined}>
+            <span>{label}</span>{hint && <kbd>{hint}</kbd>}
+          </button>)}
         </div>
       </details>
       <div className="toolbar-actions">

@@ -1,6 +1,6 @@
 {
   "productName": "Celeste Dialogue Editor",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "identifier": "io.github.randomquantifier.celeste-dialog-editor-tauri",
   "build": {
     "beforeBuildCommand": "npm run build:tauri",
@@ -25,6 +25,7 @@
       "../build-resources/icon.ico"
     ],
     "resources": {
+      "../LICENSE": "LICENSE",
       "../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
       "generated-licenses/": "licenses/"
     },

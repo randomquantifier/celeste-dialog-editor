@@ -6,7 +6,7 @@ import {Decoration, EditorView, layer, RectangleMarker, WidgetType} from '@codem
 import type {DecorationSet} from '@codemirror/view';
 import {analyzeDocument} from './format.ts';
 import {attributeMarkers, editorOrigin} from './attributes.ts';
-import type {AttributeAction} from './attributes.ts';
+import type {AttributeAction, AttributeColor} from './attributes.ts';
 import {textRuns} from './runs.ts';
 import type {TextRun} from './runs.ts';
 import {anchorHint, moveWidget, widgetDropTarget, widgetProperties} from './widgets.ts';
@@ -22,6 +22,7 @@ export const refreshVisualLabels = StateEffect.define<null>();
 export const pageLayout = StateEffect.define<{headers: PageHeader[]; active: number}>();
 type Layout = {headers: PageHeader[]; active: number};
 type Actions = {previewPage(page: number): void;
+  openColor(color: AttributeColor): void;
   edit(command: VisualEdit, target: HTMLElement, view: EditorView): void;
   attribute: AttributeAction;
 };
@@ -43,12 +44,16 @@ function select(view: EditorView, span: Span) {
 
 class CommandWidget extends WidgetType {
   private readonly locale = interfaceLanguage();
-  constructor(readonly token: Command, readonly actions: Actions) {super();}
-  eq(other: CommandWidget) {return this.locale === other.locale && this.token.raw === other.token.raw && this.token.from === other.token.from;}
+  constructor(readonly token: Command, readonly actions: Actions, readonly leading: boolean) {super();}
+  eq(other: CommandWidget) {
+    return this.locale === other.locale && this.token.raw === other.token.raw &&
+      this.token.from === other.token.from && this.leading === other.leading;
+  }
   toDOM(view: EditorView) {
     const doc = view.dom.ownerDocument;
     const label = doc.createElement('span');
     label.className = 'command-widget' + (lineBreak(this.token) || pageBreak(this.token) ? ' boundary-widget' : '');
+    if (this.leading) label.classList.add('command-line-start');
     label.title = widgetProperties(this.token.raw).kind === 'anchor' ? this.token.raw + ' · ' + t(anchorHint) : this.token.raw;
     const grip = doc.createElement('button');
     grip.type = 'button';
@@ -62,7 +67,9 @@ class CommandWidget extends WidgetType {
     const menu = doc.createElement('button');
     menu.type = 'button';
     menu.className = 'command-menu';
-    menu.textContent = '⌄';
+    const indicator = menu.appendChild(doc.createElement('span'));
+    indicator.setAttribute('aria-hidden', 'true');
+    indicator.textContent = '⌄';
     menu.setAttribute('aria-label', t('Edit {command}', {command: commandLabel(this.token.widget)}));
     const open = () => {
       select(view, this.token);
@@ -253,9 +260,24 @@ export function visualMode(actions: Actions) {
   function decorations(document: Text, layout: Layout) {
     const source = document.toString();
     const analysis = analyzeDocument(document);
+    const pageStarts = new Set(layout.headers.map(header => header.at));
+    const splits = analysis.tokens.filter(token => lineBreak(token) && !pageStarts.has(token.to) && source[token.to] !== '\n');
+    const blockStarts = [...pageStarts, ...splits.map(token => token.to)].sort((a, b) => a - b);
+    let block = 0;
+    let lastVisible = 0;
+    let previousEnd = 0;
     const replacements = analysis.tokens.flatMap(token => {
+      const text = source.slice(previousEnd, token.from).trimEnd();
+      if (text) lastVisible = previousEnd + text.length;
+      previousEnd = token.to;
       if (token.format) return [Decoration.replace({}).range(token.from, token.to)];
-      if (token.widget) return [Decoration.replace({widget: new CommandWidget(token, actions)}).range(token.from, token.to)];
+      if (token.widget) {
+        while (block + 1 < blockStarts.length && blockStarts[block + 1] <= token.from) block++;
+        const leading = lastVisible <= Math.max(document.lineAt(token.from).from, blockStarts[block] ?? 0);
+        lastVisible = token.to;
+        return [Decoration.replace({widget: new CommandWidget(token, actions, leading)}).range(token.from, token.to)];
+      }
+      lastVisible = token.to;
       return [];
     });
     const runs = textRuns(source, analysis);
@@ -266,9 +288,7 @@ export function visualMode(actions: Actions) {
     });
     const headers = layout.headers.map(header => Decoration.widget({widget: new PageWidget(header, header.page === layout.active, actions),
       block: true, side: -1}).range(header.at));
-    const pageStarts = new Set(layout.headers.map(header => header.at));
-    const lines = analysis.tokens.filter(token => lineBreak(token) && !pageStarts.has(token.to) && source[token.to] !== '\n')
-      .map(token => Decoration.widget({widget: new LineSplit(), block: true, side: -1}).range(token.to));
+    const lines = splits.map(token => Decoration.widget({widget: new LineSplit(), block: true, side: -1}).range(token.to));
     return {render: Decoration.set([...headers, ...lines, ...replacements, ...classes], true), atomic: Decoration.set(replacements, true), runs};
   }
   const field = StateField.define<{render: DecorationSet; atomic: DecorationSet; runs: TextRun[]; layout: Layout; hover?: RunHover}>({
@@ -332,7 +352,7 @@ export function visualMode(actions: Actions) {
     update: update => update.selectionSet || update.viewportChanged || update.startState.field(field) !== update.state.field(field),
     markers: view => {
       const {runs, hover} = view.state.field(field);
-      return attributeMarkers(view, runs, actions.attribute, hover);
+      return attributeMarkers(view, runs, actions.attribute, actions.openColor, hover);
     },
   })];
 }

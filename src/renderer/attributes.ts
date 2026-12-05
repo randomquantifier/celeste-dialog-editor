@@ -6,6 +6,7 @@ import type {Effect} from './format.ts';
 import type {TextRun} from './runs.ts';
 
 export type AttributeAction = (view: EditorView, run: TextRun, effect: Effect, value?: string | boolean) => void;
+export type AttributeColor = {view: EditorView; initial: string; previewText: string; apply(value: string): void};
 const chipWidths = {wave: 42, shake: 42, impact: 42, size: 35, color: 36, speed: 62};
 
 export function editorOrigin(view: EditorView) {
@@ -17,7 +18,7 @@ class AttributeMarker implements LayerMarker {
   readonly snapshot;
   readonly key;
   constructor(readonly view: EditorView, readonly run: TextRun, readonly active: boolean, readonly left: number,
-    readonly top: number, readonly width: number, readonly apply: AttributeAction) {
+    readonly top: number, readonly width: number, readonly apply: AttributeAction, readonly openColor: (color: AttributeColor) => void) {
     this.snapshot = view.state.doc;
     this.key = JSON.stringify([run, active, interfaceLanguage()]);
   }
@@ -75,40 +76,44 @@ class AttributeMarker implements LayerMarker {
       const chip = bar.appendChild(doc.createElement('span'));
       chip.className = 'attribute-chip attribute-' + effect;
       chip.title = label;
-      if (effect === 'color' || effect === 'speed') {
-        if (effect === 'speed') {
-          const ns = 'http://www.w3.org/2000/svg';
-          const icon = doc.createElementNS(ns, 'svg');
-          icon.setAttribute('class', 'speed-icon');
-          icon.setAttribute('viewBox', '0 0 24 24');
-          icon.setAttribute('fill', 'currentColor');
-          icon.setAttribute('aria-hidden', 'true');
-          const path = doc.createElementNS(ns, 'path');
-          path.setAttribute('d', speedIconPath);
-          icon.append(path);
-          chip.append(icon);
-        }
+      if (effect === 'color') {
+        const initial = String(run.attributes.color);
+        const swatch = button(t('{effect} attribute value', {effect: label}), '', () => {
+          if (valid()) this.openColor({view, initial, previewText: view.state.sliceDoc(run.from, Math.min(run.to, run.from + 140)),
+            apply: value => {if (view.dom.isConnected) change('color', value);}});
+        });
+        swatch.className = 'attribute-color-button';
+        swatch.style.setProperty('--attribute-color-value', initial);
+        chip.append(swatch);
+      } else if (effect === 'speed') {
+        const ns = 'http://www.w3.org/2000/svg';
+        const icon = doc.createElementNS(ns, 'svg');
+        icon.setAttribute('class', 'speed-icon');
+        icon.setAttribute('viewBox', '0 0 24 24');
+        icon.setAttribute('fill', 'currentColor');
+        icon.setAttribute('aria-hidden', 'true');
+        const path = doc.createElementNS(ns, 'path');
+        path.setAttribute('d', speedIconPath);
+        icon.append(path);
+        chip.append(icon);
         const value = String(run.attributes[effect]);
         const input = chip.appendChild(doc.createElement('input'));
-        input.type = effect === 'color' ? 'color' : 'number';
+        input.type = 'number';
         input.defaultValue = value;
         input.title = label;
         input.setAttribute('aria-label', t('{effect} attribute value', {effect: label}));
-        if (effect === 'color') input.addEventListener('change', () => change(effect, input.value));
-        else {
-          input.step = 'any';
-          input.min = '0';
-          const commit = () => {
-            const number = input.valueAsNumber;
-            if (Number.isFinite(number) && number > 0 && String(number) !== value) change(effect, String(number));
-            else input.value = value;
-          };
-          input.addEventListener('blur', commit);
-          input.addEventListener('keydown', event => {
-            if (event.key === 'Enter') {event.preventDefault(); commit(); view.focus();}
-            if (event.key === 'Escape') {input.value = value; view.focus();}
-          });
-        }
+        input.step = 'any';
+        input.min = '0';
+        const commit = () => {
+          const number = input.valueAsNumber;
+          if (Number.isFinite(number) && number > 0 && String(number) !== value) change(effect, String(number));
+          else input.value = value;
+        };
+        input.addEventListener('blur', commit);
+        input.addEventListener('keydown', event => {
+          if (event.key === 'Enter') {event.preventDefault(); commit(); view.focus();}
+          if (event.key === 'Escape') {input.value = value; view.focus();}
+        });
       } else {
         const icon = chip.appendChild(doc.createElement('span'));
         if (effect === 'size') icon.textContent = 'A↑';
@@ -126,11 +131,17 @@ class AttributeMarker implements LayerMarker {
     }
     const available = effects.filter(effect => !run.attributes[effect]);
     if (available.length) {
-      const add = bar.appendChild(doc.createElement('select'));
+      const control = bar.appendChild(doc.createElement('span'));
+      control.className = 'attribute-add-control';
+      const add = control.appendChild(doc.createElement('select'));
       add.className = 'attribute-add';
       add.title = t('Add attribute');
       add.setAttribute('aria-label', t('Add attribute'));
       add.add(new Option('+', ''));
+      const icon = control.appendChild(doc.createElement('span'));
+      icon.className = 'attribute-add-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = '+';
       for (const effect of available) add.add(new Option(t(effectLabels[effect]), effect));
       add.addEventListener('change', () => {
         const effect = available.find(effect => effect === add.value);
@@ -142,7 +153,7 @@ class AttributeMarker implements LayerMarker {
   }
 }
 
-export function attributeMarkers(view: EditorView, runs: TextRun[], apply: AttributeAction, hover?: {from: number; at: number}) {
+export function attributeMarkers(view: EditorView, runs: TextRun[], apply: AttributeAction, openColor: (color: AttributeColor) => void, hover?: {from: number; at: number}) {
   const selection = view.state.selection.main;
   const at = selection.empty ? selection.head : selection.from;
   const active = runs.find(run => run.from <= at && at < run.to) ?? runs.find(run => run.to === at);
@@ -169,7 +180,7 @@ export function attributeMarkers(view: EditorView, runs: TextRun[], apply: Attri
   const activeWidth = active && effects.reduce((sum, effect) => sum + (active.attributes[effect] ? chipWidths[effect] : 0), 20);
   const activeSpot = active && activeWidth && position(active, selection.head, activeWidth);
   if (active && activeSpot) markers.push(new AttributeMarker(view, active, true,
-    activeSpot.x - origin.left, activeSpot.y - origin.top, Math.max(0, right - activeSpot.x), apply));
+    activeSpot.x - origin.left, activeSpot.y - origin.top, Math.max(0, right - activeSpot.x), apply, openColor));
 
   if (hover && hovered && hovered !== active) {
     const labels = effects.filter(effect => hovered.attributes[effect]).map(effect => t(effectLabels[effect]));
@@ -193,7 +204,7 @@ export function attributeMarkers(view: EditorView, runs: TextRun[], apply: Attri
         }
       }
       markers.push(new AttributeMarker(view, hovered, false,
-        spot.x - origin.left, spot.y - origin.top, edge - spot.x, apply));
+        spot.x - origin.left, spot.y - origin.top, edge - spot.x, apply, openColor));
     }
   }
   return markers;
