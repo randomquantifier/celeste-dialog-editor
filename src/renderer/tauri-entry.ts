@@ -18,6 +18,30 @@ async function command<T>(name: string, args?: Record<string, unknown> | Uint8Ar
   }
 }
 
+function normalizeBinaryResponse(value: unknown, label: string): ArrayBuffer {
+  if (value instanceof ArrayBuffer) {
+    return value;
+  }
+
+  if (ArrayBuffer.isView(value)) {
+    const bytes = new Uint8Array(
+      value.buffer, value.byteOffset, value.byteLength
+    );
+    return Uint8Array.from(bytes).buffer;
+  }
+
+  if (Array.isArray(value) && value.every(
+    byte => Number.isInteger(byte) && byte >= 0 && byte <= 255
+  )) {
+    return Uint8Array.from(value).buffer;
+  }
+
+  throw new Error(
+    `Invalid ${label} response: unexpected IPC type ` +
+    Object.prototype.toString.call(value)
+  );
+}
+
 let generation: string | undefined;
 let dirtyUpdates = Promise.resolve();
 const bridge: EditorBridge = {
@@ -47,8 +71,9 @@ const bridge: EditorBridge = {
     patch: { context, shortcuts: shortcuts === undefined ? undefined : validatedShortcuts(shortcuts), contentPath },
   }),
   async readLanguage(project, filename) {
-    const frame = await command<ArrayBuffer>('read_language', { project, filename });
-    if (!(frame instanceof ArrayBuffer) || frame.byteLength < 4) throw new Error('Invalid language response.');
+    const response = await command<unknown>('read_language', { project, filename });
+    const frame = normalizeBinaryResponse(response, 'language');
+    if (frame.byteLength < 4) throw new Error('Invalid language response: truncated frame.');
     const offset = 4 + new DataView(frame).getUint32(0, true);
     if (offset > frame.byteLength) throw new Error('Invalid language response header.');
     const { length, vanillaLength, dependencies, ...header }: LanguageHeader =
@@ -69,8 +94,8 @@ const bridge: EditorBridge = {
     return { ...header, bytes, vanilla, dependencies: layers };
   },
   async readAsset(project, path) {
-    const frame = await command<ArrayBuffer>('read_asset', { project, path });
-    if (!(frame instanceof ArrayBuffer)) throw new Error('Invalid asset response.');
+    const response = await command<unknown>('read_asset', { project, path });
+    const frame = normalizeBinaryResponse(response, 'asset');
     return frame.byteLength ? new Uint8Array(frame, 1) : undefined;
   },
   saveLanguage: (project, filename, revision, bytes) => command('save_language', bytes, {
