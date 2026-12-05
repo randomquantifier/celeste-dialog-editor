@@ -12,6 +12,7 @@ const zh: Readonly<Record<string, string>> = {
   File: '文件',
   'Open…': '打开…',
   'Open Recent': '打开最近',
+  'Refresh resources': '刷新资源',
   Save: '保存',
   'Saving…': '正在保存…',
   'Save All': '全部保存',

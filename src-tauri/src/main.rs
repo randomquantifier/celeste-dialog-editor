@@ -1,0 +1,684 @@
+mod everest;
+mod filesystem;
+mod packs;
+mod project;
+
+use project::{Paths, Project, ProjectInfo, SAVE_LIMIT};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::HashSet,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tauri::{
+    ipc::{InvokeBody, Request, Response},
+    AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder,
+};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
+
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Preferences {
+    recent: Vec<Paths>,
+    content_path: Option<PathBuf>,
+    context: Value,
+    shortcuts: Option<Value>,
+    shortcut_version: Option<u32>,
+    appearance: Option<Value>,
+    appearance_version: Option<u32>,
+    ui_language: Option<String>,
+}
+
+struct Editor {
+    file: PathBuf,
+    prefs: Preferences,
+    content_grants: HashSet<PathBuf>,
+    mod_grants: HashSet<PathBuf>,
+    resource_grants: HashSet<PathBuf>,
+    project: Option<Arc<Project>>,
+    open_request: u64,
+    dirty: bool,
+    confirming: bool,
+}
+
+type EditorState<'a> = State<'a, Mutex<Editor>>;
+
+fn names(value: &Value) -> Value {
+    let mut result = serde_json::Map::new();
+    for key in ["playerName", "theoSisterName", "theoSisterAlternateName"] {
+        if let Some(name) = value[key]
+            .as_str()
+            .filter(|name| name.encode_utf16().count() <= 200)
+        {
+            result.insert(key.into(), json!(name));
+        }
+    }
+    Value::Object(result)
+}
+
+impl Editor {
+    fn load(file: PathBuf) -> Self {
+        let mut prefs: Preferences = fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        prefs.context = names(&prefs.context);
+        prefs.recent.truncate(8);
+        let content_grants = prefs
+            .recent
+            .iter()
+            .map(|item| item.content.clone())
+            .chain(prefs.content_path.clone())
+            .collect();
+        let mod_grants = prefs
+            .recent
+            .iter()
+            .map(|item| item.editable.clone())
+            .collect();
+        let resource_grants = prefs
+            .recent
+            .iter()
+            .flat_map(|p| p.extras.iter().cloned())
+            .collect();
+        Self {
+            file,
+            prefs,
+            content_grants,
+            mod_grants,
+            resource_grants,
+            project: None,
+            open_request: 0,
+            dirty: false,
+            confirming: false,
+        }
+    }
+
+    fn update(&mut self, edit: impl FnOnce(&mut Preferences)) -> Result<()> {
+        let mut next = self.prefs.clone();
+        edit(&mut next);
+        let parent = self.file.parent().unwrap();
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|err| err.to_string())?;
+        serde_json::to_writer_pretty(&mut temp, &next).map_err(|err| err.to_string())?;
+        temp.flush()
+            .and_then(|_| temp.as_file().sync_all())
+            .map_err(|err| err.to_string())?;
+        temp.persist(&self.file).map_err(|err| err.to_string())?;
+        self.prefs = next;
+        Ok(())
+    }
+
+    fn active(&self, id: &str) -> Result<Arc<Project>> {
+        self.project
+            .clone()
+            .filter(|p| p.info.id == id)
+            .ok_or_else(|| "The active project has changed.".into())
+    }
+
+    fn chinese(&self) -> bool {
+        self.prefs.ui_language.as_deref() == Some("zh-CN")
+    }
+}
+
+#[tauri::command]
+fn preferences(state: EditorState<'_>) -> Preferences {
+    state.lock().unwrap().prefs.clone()
+}
+
+#[tauri::command]
+async fn pick_directory(
+    app: AppHandle,
+    state: EditorState<'_>,
+    kind: String,
+) -> Result<Option<String>> {
+    let (title, directory) = {
+        let editor = state.lock().unwrap();
+        match kind.as_str() {
+            "content" => (
+                if editor.chinese() {
+                    "选择 Celeste 安装目录或 Content"
+                } else {
+                    "Choose Celeste installation or Content"
+                },
+                editor
+                    .prefs
+                    .content_path
+                    .clone()
+                    .or_else(|| editor.prefs.recent.first().map(|p| p.content.clone())),
+            ),
+            "mod" => (
+                if editor.chinese() {
+                    "选择解压后的模组目录"
+                } else {
+                    "Choose unpacked mod folder"
+                },
+                editor.prefs.recent.first().map(|p| p.editable.clone()),
+            ),
+            _ => return Err("Unknown folder role.".into()),
+        }
+    };
+    let path = blocking(move || {
+        let mut picker = app.dialog().file().set_title(title);
+        if let Some(directory) = directory {
+            picker = picker.set_directory(directory);
+        }
+        let Some(path) = picker.blocking_pick_folder() else {
+            return Ok(None);
+        };
+        let path = path.into_path().map_err(|err| err.to_string())?;
+        // Return Content itself so .app bundles selected by the picker resolve consistently.
+        let path = if kind == "content" {
+            project::find_content(&path)?
+        } else {
+            path.canonicalize().map_err(|err| err.to_string())?
+        };
+        Ok(Some((kind, path)))
+    })
+    .await?;
+    let Some((kind, path)) = path else {
+        return Ok(None);
+    };
+    let display = path
+        .to_str()
+        .ok_or("The selected path is not valid UTF-8.")?
+        .to_owned();
+    let mut editor = state.lock().unwrap();
+    if kind == "content" {
+        editor.content_grants.insert(path);
+    } else {
+        editor.mod_grants.insert(path);
+    }
+    Ok(Some(display))
+}
+
+#[tauri::command]
+async fn pick_resource(
+    app: AppHandle,
+    state: EditorState<'_>,
+    kind: String,
+) -> Result<Option<String>> {
+    let chinese = state.lock().unwrap().chinese();
+    let path = blocking(move || {
+        let dialog = app.dialog().file();
+        let path = match kind.as_str() {
+            "zip" => dialog
+                .set_title(if chinese {
+                    "选择只读 ZIP 资源包"
+                } else {
+                    "Choose a read-only ZIP resource pack"
+                })
+                .add_filter("ZIP mods", &["zip"])
+                .blocking_pick_file(),
+            "folder" => dialog
+                .set_title(if chinese {
+                    "选择只读资源目录"
+                } else {
+                    "Choose a read-only resource directory"
+                })
+                .blocking_pick_folder(),
+            _ => return Err("Unknown resource pack kind.".into()),
+        };
+        path.map(|path| {
+            path.into_path()
+                .map_err(|err| err.to_string())?
+                .canonicalize()
+                .map_err(|err| err.to_string())
+        })
+        .transpose()
+    })
+    .await?;
+    let Some(path) = path else { return Ok(None) };
+    let display = path
+        .to_str()
+        .ok_or("The selected path is not valid UTF-8.")?
+        .to_owned();
+    state.lock().unwrap().resource_grants.insert(path);
+    Ok(Some(display))
+}
+
+struct ResourceJobs {
+    discover: tokio::sync::Semaphore,
+    read: tokio::sync::Semaphore,
+    save: tokio::sync::Semaphore,
+}
+
+#[tauri::command]
+async fn open_project(
+    state: EditorState<'_>,
+    jobs: State<'_, ResourceJobs>,
+    paths: Paths,
+    context: Value,
+) -> Result<ProjectInfo> {
+    let token = {
+        let mut editor = state.lock().unwrap();
+        if !editor.content_grants.contains(&paths.content)
+            || !editor.mod_grants.contains(&paths.editable)
+            || paths
+                .extras
+                .iter()
+                .any(|path| !editor.resource_grants.contains(path))
+        {
+            return Err(
+                "Choose Celeste in Settings and open an unpacked mod from the File menu.".into(),
+            );
+        }
+        editor.open_request += 1;
+        editor.open_request
+    };
+    let _scan = jobs
+        .discover
+        .acquire()
+        .await
+        .map_err(|err| err.to_string())?;
+    if state.lock().unwrap().open_request != token {
+        return Err("The active project has changed.".into());
+    }
+    let project = Arc::new(blocking(move || Project::open_selected(paths)).await?);
+    let info = project.info.clone();
+    let mut editor = state.lock().unwrap();
+    if editor.open_request != token {
+        return Err("The active project has changed.".into());
+    }
+    editor.update(|prefs| {
+        prefs.content_path = Some(info.paths.content.clone());
+        prefs.context = names(&context);
+        prefs.recent.retain(|item| {
+            item.content != info.paths.content || item.editable != info.paths.editable
+        });
+        prefs.recent.insert(0, info.paths.clone());
+        prefs.recent.truncate(8);
+    })?;
+    if !editor.project.as_ref().is_some_and(|old| {
+        old.info.paths.content == info.paths.content
+            && old.info.paths.editable == info.paths.editable
+    }) {
+        editor.dirty = false;
+    }
+    editor.project = Some(project);
+    Ok(info)
+}
+
+async fn blocking<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(job)
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+async fn read_language(
+    state: EditorState<'_>,
+    jobs: State<'_, ResourceJobs>,
+    project: String,
+    filename: String,
+) -> Result<Response> {
+    let _read = jobs.read.acquire().await.map_err(|err| err.to_string())?;
+    let active = state.lock().unwrap().active(&project)?;
+    let frame = blocking(move || active.language(&filename)).await?;
+    state.lock().unwrap().active(&project)?;
+    Ok(Response::new(frame))
+}
+
+#[tauri::command]
+async fn read_asset(
+    state: EditorState<'_>,
+    jobs: State<'_, ResourceJobs>,
+    project: String,
+    path: String,
+) -> Result<Response> {
+    let _read = jobs.read.acquire().await.map_err(|err| err.to_string())?;
+    let active = state.lock().unwrap().active(&project)?;
+    let asset = blocking(move || active.asset(&path)).await?;
+    state.lock().unwrap().active(&project)?;
+    // The empty frame denotes a missing asset. An existing empty asset still has the marker.
+    let Some(bytes) = asset else {
+        return Ok(Response::new(Vec::new()));
+    };
+    let mut frame = Vec::with_capacity(1 + bytes.len());
+    frame.push(1);
+    frame.extend(bytes);
+    Ok(Response::new(frame))
+}
+
+fn save_header<'a>(request: &'a Request<'_>, name: &str) -> Result<&'a str> {
+    request
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| value.len() <= 4096)
+        .ok_or_else(|| "Invalid save request.".into())
+}
+
+#[tauri::command]
+async fn save_language(
+    app: AppHandle,
+    jobs: State<'_, ResourceJobs>,
+    request: Request<'_>,
+) -> Result<Value> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Invalid dialogue data.".into());
+    };
+    if bytes.len() > SAVE_LIMIT {
+        return Err("Invalid dialogue data.".into());
+    }
+    let project = save_header(&request, "x-editor-project")?.to_owned();
+    let expected = save_header(&request, "x-editor-revision")?.to_owned();
+    let filename =
+        percent_encoding::percent_decode_str(save_header(&request, "x-editor-filename")?)
+            .decode_utf8()
+            .map_err(|err| err.to_string())?
+            .into_owned();
+    let _save = jobs.save.acquire().await.map_err(|err| err.to_string())?;
+    let bytes = bytes.clone();
+    blocking(move || {
+        let state = app.state::<Mutex<Editor>>();
+        // Serialize the revision check and replacement with project publication.
+        let revision = state
+            .lock()
+            .unwrap()
+            .active(&project)?
+            .save(&filename, &expected, &bytes)?;
+        Ok(json!({ "revision": revision }))
+    })
+    .await
+}
+
+#[tauri::command]
+fn set_preferences(app: AppHandle, state: EditorState<'_>, patch: Value) -> Result<()> {
+    let mut editor = state.lock().unwrap();
+    let content = patch["contentPath"].as_str().map(Path::new);
+    if content.is_some_and(|path| !editor.content_grants.contains(path)) {
+        return Err("Choose the Celeste folder in Settings.".into());
+    }
+    editor.update(|prefs| {
+        if let Some(context) = patch.get("context") {
+            prefs.context = names(context);
+        }
+        if let Some(shortcuts) = patch.get("shortcuts") {
+            prefs.shortcut_version = Some(2);
+            prefs.shortcuts = Some(shortcuts.clone());
+        }
+        if let Some(path) = content {
+            prefs.content_path = Some(path.into());
+        }
+        if let Some(appearance) = patch.get("appearance") {
+            prefs.appearance_version = Some(2);
+            prefs.appearance = Some(appearance.clone());
+        }
+        if let Some(language) = patch["uiLanguage"].as_str() {
+            prefs.ui_language = Some(if language == "zh-CN" { "zh-CN" } else { "en" }.into());
+        }
+    })?;
+    let chinese = editor.chinese();
+    drop(editor);
+    if patch.get("uiLanguage").is_some() {
+        apply_branding(&app, chinese).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_dirty(state: EditorState<'_>, project: Option<String>, dirty: bool) {
+    let mut editor = state.lock().unwrap();
+    if editor.project.as_ref().map(|p| p.info.id.as_str()) == project.as_deref() {
+        editor.dirty = dirty;
+    }
+}
+
+fn discard_dialog(
+    app: &AppHandle,
+    chinese: bool,
+    file: bool,
+) -> tauri_plugin_dialog::MessageDialogBuilder<tauri::Wry> {
+    let (title, keep, discard, detail) = match (chinese, file) {
+        (true, true) => (
+            "放弃未保存的对话修改？",
+            "继续编辑",
+            "放弃修改",
+            "此语言文件中未保存的修改将丢失。",
+        ),
+        (true, false) => (
+            "放弃未保存的对话修改？",
+            "继续编辑",
+            "放弃修改",
+            "所有打开的语言文件中未保存的修改将丢失。",
+        ),
+        (false, true) => (
+            "Discard unsaved dialogue edits?",
+            "Keep editing",
+            "Discard changes",
+            "Unsaved changes in this language file will be lost.",
+        ),
+        (false, false) => (
+            "Discard unsaved dialogue edits?",
+            "Keep editing",
+            "Discard changes",
+            "Unsaved changes in all open languages will be lost.",
+        ),
+    };
+    app.dialog()
+        .message(detail)
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            keep.into(),
+            discard.into(),
+            if chinese { "取消" } else { "Cancel" }.into(),
+        ))
+}
+
+fn discarded(result: MessageDialogResult) -> bool {
+    matches!(result, MessageDialogResult::Custom(label) if label == "Discard changes" || label == "放弃修改")
+}
+
+#[tauri::command]
+async fn confirm_discard(
+    app: AppHandle,
+    state: EditorState<'_>,
+    scope: Option<String>,
+) -> Result<bool> {
+    let chinese = state.lock().unwrap().chinese();
+    blocking(move || {
+        Ok(discarded(
+            discard_dialog(&app, chinese, scope.as_deref() == Some("file"))
+                .blocking_show_with_result(),
+        ))
+    })
+    .await
+}
+
+fn confirm_exit(app: &AppHandle, prevent: impl FnOnce(), proceed: impl FnOnce() + Send + 'static) {
+    let state = app.state::<Mutex<Editor>>();
+    let mut editor = state.lock().unwrap();
+    if !editor.dirty {
+        return;
+    }
+    prevent();
+    if editor.confirming {
+        return;
+    }
+    editor.confirming = true;
+    let chinese = editor.chinese();
+    drop(editor);
+    let owned = app.clone();
+    discard_dialog(app, chinese, false).show_with_result(move |result| {
+        let state = owned.state::<Mutex<Editor>>();
+        let mut editor = state.lock().unwrap();
+        editor.confirming = false;
+        if discarded(result) {
+            editor.dirty = false;
+            drop(editor);
+            proceed();
+        }
+    });
+}
+
+fn product_name(chinese: bool) -> &'static str {
+    if chinese {
+        "蔚蓝对话编辑器"
+    } else {
+        "Celeste Dialogue Editor"
+    }
+}
+
+fn apply_branding(app: &AppHandle, chinese: bool) -> tauri::Result<()> {
+    use tauri::menu::{AboutMetadata, Menu, PredefinedMenuItem};
+    let name = product_name(chinese);
+    let menu = Menu::default(app)?;
+    let items = menu.items()?;
+    // Tauri's default macOS menu begins with the application submenu.
+    // Other desktops expose About in Help.
+    #[cfg(target_os = "macos")]
+    let container = items.first().and_then(|item| item.as_submenu());
+    #[cfg(not(target_os = "macos"))]
+    let container = items
+        .iter()
+        .find(|item| item.id().as_ref() == tauri::menu::HELP_SUBMENU_ID)
+        .and_then(|item| item.as_submenu());
+    if let Some(container) = container {
+        let title = if chinese {
+            format!("关于{name}")
+        } else {
+            format!("About {name}")
+        };
+        let about = PredefinedMenuItem::about(
+            app,
+            Some(&title),
+            Some(AboutMetadata {
+                name: Some(name.into()),
+                version: Some(app.package_info().version.to_string()),
+                icon: app.default_window_icon().cloned(),
+                ..Default::default()
+            }),
+        )?;
+        container.remove_at(0)?;
+        container.insert(&about, 0)?;
+        #[cfg(target_os = "macos")]
+        {
+            container.set_text(name)?;
+            let hide = if chinese {
+                format!("隐藏{name}")
+            } else {
+                format!("Hide {name}")
+            };
+            let quit = if chinese {
+                format!("退出{name}")
+            } else {
+                format!("Quit {name}")
+            };
+            // Retain the default Services, Hide Others and keyboard accelerators.
+            container.remove_at(4)?;
+            container.insert(&PredefinedMenuItem::hide(app, Some(&hide))?, 4)?;
+            container.remove_at(7)?;
+            container.insert(&PredefinedMenuItem::quit(app, Some(&quit))?, 7)?;
+        }
+    }
+    app.set_menu(menu)?;
+    if let Some(window) = app.get_webview_window("main") {
+        window.set_title(name)?;
+    }
+    Ok(())
+}
+
+fn create_window(app: &AppHandle) -> tauri::Result<()> {
+    let state = app.state::<Mutex<Editor>>();
+    let chinese = state.lock().unwrap().chinese();
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .disable_drag_drop_handler()
+        .title(product_name(chinese))
+        .inner_size(1380.0, 900.0)
+        .min_inner_size(850.0, 570.0)
+        .on_navigation(|url| {
+            let expected = if cfg!(windows) {
+                ("http", Some("tauri.localhost"))
+            } else {
+                ("tauri", Some("localhost"))
+            };
+            (url.scheme(), url.host_str()) == expected
+                && url.port().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && matches!(url.path(), "/" | "/index.html")
+        })
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .build()?;
+    Ok(())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let file = app.path().app_data_dir()?.join("editor-preferences.json");
+            let editor = Editor::load(file);
+            apply_branding(app.handle(), editor.chinese())?;
+            app.manage(Mutex::new(editor));
+            app.manage(ResourceJobs {
+                discover: tokio::sync::Semaphore::new(1),
+                read: tokio::sync::Semaphore::new(4),
+                save: tokio::sync::Semaphore::new(1),
+            });
+            create_window(app.handle())?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            preferences,
+            pick_directory,
+            pick_resource,
+            open_project,
+            read_language,
+            read_asset,
+            save_language,
+            set_preferences,
+            set_dirty,
+            confirm_discard
+        ])
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                let owned = window.clone();
+                confirm_exit(
+                    window.app_handle(),
+                    || api.prevent_close(),
+                    move || {
+                        let _ = owned.close();
+                    },
+                );
+            }
+            tauri::WindowEvent::Destroyed => {
+                let state = window.state::<Mutex<Editor>>();
+                let mut editor = state.lock().unwrap();
+                editor.project = None;
+                editor.open_request += 1;
+                editor.dirty = false;
+            }
+            _ => {}
+        })
+        .build(tauri::generate_context!())
+        .expect("Tauri startup failed")
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
+                let handle = app.clone();
+                confirm_exit(
+                    app,
+                    || api.prevent_exit(),
+                    move || handle.exit(code.unwrap_or(0)),
+                );
+            }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } => {
+                let _ = create_window(app);
+            }
+            _ => {}
+        });
+}

@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "branding/InfoPlist.strings": "zh-Hans.lproj/InfoPlist.strings"
+    }
+  }
+}

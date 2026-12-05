@@ -1,29 +1,41 @@
-# Celeste Dialogue Editor
+# Celeste Dialogue Editor · 蔚蓝对话编辑器
 
-A local Electron editor for Celeste dialogue, with a page-based Visual Mode, a raw Source Mode, Canvas playback, and two-language authoring.
+A desktop editor for Celeste mod dialogue. This repository builds the experimental desktop edition with a Rust and Tauri 2 host. It shares the React, TypeScript, CodeMirror 6, and Canvas 2D editor with the independently maintained Electron edition.
 
-## Install and open a mod
+Use **Source** mode to edit raw dialogue or **Visual** mode to edit by preview page. The editor supports command chips, portrait and emoji previews, dialogue references, localization side by side, rename and reorder with undo, and English and Simplified Chinese interface text. Rust indexes game assets, resolves Everest dependencies and reads selected ZIP entries on demand. Saves preserve source encoding, line endings and unrelated bytes, and reject conflicting disk changes.
 
-When a release is published, download the package for your system from [GitHub Releases](https://github.com/randomquantifier/celeste-dialog-gui/releases). The desktop packages include Electron, so you can run them without installing Node.js or npm.
+## Install the experimental beta
 
-| Platform | Package | Install |
+Use the matching package from this repository's Releases page once a beta is published. Compare the download against the accompanying `SHA256SUMS.txt`. Install Celeste separately. The app uses the operating system's WebView and can be run without Node.js or Rust.
+
+| System | Package | Installation and runtime |
 | --- | --- | --- |
-| macOS Apple Silicon or Intel | `.dmg` | Open the disk image and drag **Celeste Dialogue Editor** into Applications. Choose arm64 for Apple Silicon and x64 for Intel. |
-| Windows x64 | `.exe` | Run the NSIS installer and open the editor from the Start menu. |
-| Linux x64 | `.AppImage` | Mark the file executable in your file manager or with `chmod +x Celeste-Dialogue-Editor-*.AppImage`, then launch it. Some distributions require FUSE 2 support for AppImages. |
+| macOS 14 or later | `Celeste-Dialogue-Editor-0.1.0-mac-arm64.dmg` for Apple Silicon or `-mac-x64.dmg` for Intel | Open the DMG and copy **Celeste Dialogue Editor** to your chosen location. macOS supplies WKWebView. |
+| Windows x64 | `Celeste-Dialogue-Editor-0.1.0-windows-x64.exe` | Run the NSIS installer. It can download the Evergreen WebView2 Runtime if missing, which requires internet access. |
+| Linux x64 | `Celeste-Dialogue-Editor-0.1.0-linux-x64.deb` or `-linux-x64.AppImage` | The Debian package installs with `sudo apt install ./<package>.deb` and uses WebKitGTK 4.1. Make the AppImage executable and launch it. It may require FUSE 2. Builds target Ubuntu 24.04, so older distributions may lack compatible system libraries. |
 
-Use **File → Open** to choose an unpacked mod folder containing `Dialog/*.txt`, then select a dialogue language and ID. Set your Celeste installation under **File → Settings** or when opening a project for the first time. Use **File → Open Recent** to switch back to a remembered project. The app remembers project paths, extra resource packs, theme and interface language, preview names, and formatting shortcuts locally.
+The macOS packages are ad-hoc signed and lack Apple notarization. If Gatekeeper blocks a verified download, use the per-app **Open Anyway** option in **System Settings → Privacy & Security** where available. Windows beta installers are unsigned and may trigger SmartScreen or be blocked by organizational policy. Keep those protections enabled. [Apple installation guidance](https://support.apple.com/en-us/102445) · [Windows installer and WebView2](https://v2.tauri.app/distribute/windows-installer/) · [Linux AppImage requirements](https://v2.tauri.app/distribute/appimage/) · [AppImage FUSE troubleshooting](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)
 
-## Develop from a fresh clone
+The two desktop editions use independent identifiers and storage. They share a display name, so keep their app bundles or installation directories separate if installing both. The experimental edition keeps the identifier `io.github.randomquantifier.celeste-dialog-editor-tauri` used by earlier experimental builds.
 
-Use Node.js 24 or later and npm.
+## Open a mod
+
+Use **File → Open** to select an unpacked mod. Select your Celeste installation or its `Content` directory if prompted. Choose a language and an entry. Game resources and dependency packs are read-only. **File → Refresh resources** rebuilds the project resource indexes while retaining open drafts and undo history.
+
+## Development
+
+Install Node.js 24 or later, Rust 1.95, and the platform build prerequisites. Use Xcode Command Line Tools on macOS, Visual Studio C++ Build Tools on Windows, and WebKitGTK 4.1 development libraries on Linux. [Desktop build prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 ```sh
 npm ci
-npm start
+npm run tauri -- dev
+npm run check
+npm test
+npm run build:tauri
+cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-Run `npm run package` on the target OS to create packages in `release/`. You can choose one architecture with `npm run package -- --mac --arm64` on macOS, `npm run package -- --win --x64` on Windows, or `npm run package -- --linux --x64` on Linux. The packaging command always uses `--publish never`.
+Run `npm run build:tauri` before the Rust tests so the frontend exists for the app context. Use `npm run tauri -- build -- --locked` on the platform being packaged. On macOS, set `APPLE_SIGNING_IDENTITY=-` and pass `--bundles app,dmg` before the Cargo arguments to retain both local outputs.
 
 ## Interface language
 
@@ -75,44 +87,28 @@ Preview diagnostics cover missing glyphs, unresolved references, and differing g
 
 The editor indexes installed ZIPs and directories in the installation’s `Mods` folder by the module names in `everest.yaml`. It recurses through required dependencies and adds compatible installed optional dependencies. Settings shows project dependency warnings for missing required modules, version mismatches, duplicate candidates, cycles and failures to index selected assets. Editing and preview continue with the resources available. Settings also keeps a separate installed-mod discovery log with the archive reader’s error messages. Among duplicate compatible installations it picks the newest version with a stable path tie-break. **Settings → Extra read-only resource packs** also accepts explicit folders and ZIPs. Changing those packs retains open drafts. Preview renders inline `:name:` emoji from the GUI atlas, including pack PNGs under `Graphics/Atlases/Gui/emoji`. Oversized emoji are fitted to a text line. Nested `Graphics/**/Portraits.xml` banks supply additional portrait IDs. When banks reuse an ID, the editor uses the global definition if available and otherwise the first nested definition in path order within the highest-priority layer. Map-specific bank switching and Crystal Heart screen transitions are outside the textbox preview.
 
-The preview builds an asset stack from vanilla, resolved dependencies, manually selected packs in listed order, and the active mod. Later layers win for dialogue IDs and matching portrait texture or animation names. Established language metadata stays in place, and matching bitmap font sizes are augmented with missing glyphs. Discovery reads only module metadata. After resolving the project’s dependency graph, the editor indexes supported assets from the active mod, resolved dependencies and selected packs. ZIP assets are decompressed on demand, and Windows-style separators are normalized before path validation. The resolver follows the relevant compatibility checks and asset handling in Everest while using a deterministic order for the standalone preview. [Everest dependency loader](https://github.com/EverestAPI/Everest/blob/dev/Celeste.Mod.mm/Mod/Everest/Everest.Loader.cs), [asset registry](https://github.com/EverestAPI/Everest/blob/dev/Celeste.Mod.mm/Mod/Everest/Everest.Content.cs), [dialogue merge patch](https://github.com/EverestAPI/Everest/blob/dev/Celeste.Mod.mm/Patches/Dialog.cs)
+The preview builds an asset stack from vanilla, resolved dependencies, manually selected packs in listed order, and the active mod. Later layers win for dialogue IDs and matching portrait texture or animation names. Established language metadata stays in place, and matching bitmap font sizes are augmented with missing glyphs. Discovery starts with module metadata. After resolving the project’s dependency graph, the editor indexes supported assets from the active mod, resolved dependencies and selected packs. ZIP assets are decompressed on demand, and Windows-style separators are normalized before path validation. The resolver follows the relevant compatibility checks and asset handling in Everest while using a deterministic order for the standalone preview. [Everest dependency loader](https://github.com/EverestAPI/Everest/blob/dev/Celeste.Mod.mm/Mod/Everest/Everest.Loader.cs), [asset registry](https://github.com/EverestAPI/Everest/blob/dev/Celeste.Mod.mm/Mod/Everest/Everest.Content.cs), [dialogue merge patch](https://github.com/EverestAPI/Everest/blob/dev/Celeste.Mod.mm/Patches/Dialog.cs)
 
-## Structure and verification
+## Architecture and verification
 
-- `src/main/packs.ts` implements resource discovery, dependency resolution and lazy ZIP reads. `src/main/project.ts` keeps resource reads and active-mod saves separate through the scoped preload bridge.
-- `src/core/` owns compilation, layout, source origins, asset loading and Canvas preview. `session.ts` keeps editable language snapshots and translates editor offsets without rewriting raw line endings.
-- `visual.ts` renders compiler-derived card boundaries and atomic command widgets in the existing editor. `runs.ts` derives effective text runs and `attributes.ts` positions their controls above the text. Formatting goes through CodeMirror’s existing transaction path. `widget-editor.tsx` provides command properties.
+- `src-tauri/src/` owns native project authorization, filesystem access, dependency resolution, archive indexing, binary IPC and revision-safe saves.
+- `src/renderer/tauri-entry.ts` implements the typed desktop bridge. `src/renderer/` and `src/core/` keep editor state, UTF-16 source maps, dialogue compilation, and Canvas rendering.
+- `src/main/` and `tests/electron-smoke.mjs` provide the pinned Electron behavior baseline and shared renderer regression coverage. Run the Electron harness with local fixtures using `CELESTE_CONTENT_DIR=/path/to/Content npm run smoke`.
+- Use `node tests/resource-parity.mjs /path/to/Content /path/to/Mods/UnpackedMod` to compare ordered resource layers, warnings and bytes against the pinned Electron checkout. `CELESTE_ELECTRON_BASELINE` overrides the default sibling checkout path.
 
-```sh
-npm run check
-npm test
-CELESTE_CONTENT_DIR="/path/to/Celeste/Content" npm run smoke
-```
+The [architecture proposal](docs/tauri-architecture.md), [paired performance results](docs/tauri-milestone-3.md#repeated-macos-performance-comparison) and [release checklist](docs/experimental-release.md) describe the implementation and verification. In 12 alternating macOS ARM64 launches, median first preview was 6.13 s in Electron and 1.22 s in the experimental edition. Total observed app-and-helper RSS was 853 MiB and 633 MiB respectively. The run used warmed filesystem caches, and RSS counts shared pages in more than one process. Two animation frames also span different amounts of wall time in the two engines.
 
-Set `CELESTE_DIALOG_DIR` and `CELESTE_CONTENT_DIR` on `npm test` to include the original ten-language archive and installed atlas. The macOS ARM64 Electron smoke test drives pointer and keyboard events, including character hit testing, double-click, shift-click, drag selection across formatting runs, page navigation, explicit line breaks, command moves and property edits, attribute controls, undo/redo, shortcuts, CJK composition, and byte-preserving two-file save/reopen. Set `CELESTE_REAL_MOD_ZIP` to the local `SecretSantaCollab2026.zip` to run the extra check against a disposable copy of its dialogue and its installed `corkr900GraphicsPack` dependency. Set `CELESTE_REAL_MODS_DIR` to the installed Mods folder containing `vividabyss_II (3)` and `stroll_111` to verify the heart emoji, Celia’s portrait and textbox, and Open Recent with those projects.
+## Current limitations
 
-See [Editor performance](docs/performance.md) for reproducible real-mod and synthetic benchmarks.
+The active mod must be unpacked. Mod DLLs, runtime-defined sprite banks, Everest hooks and the enabled-mod blacklist are outside the standalone asset model. The preview models textbox behavior. Runtime cutscenes and map-specific state can add behavior the editor cannot reproduce. Resource indexes are rebuilt on refresh.
 
-## Releases, signing, and verification
+Packaged ARM64 macOS has the strongest runtime coverage. Intel Rust tests ran under Rosetta. Native Intel, Windows, Linux, and the macOS 14 support floor still need clean-machine acceptance checks. Real WKWebView CJK input, native picker and close-dialog interactions, and command-chip dragging have partial or pending coverage. See the [platform status](docs/tauri-milestone-3.md#packaging-and-platform-status).
 
-GitHub Actions checks types, runs tests, and builds macOS arm64 and x64 disk images, a Windows x64 installer, and a Linux x64 AppImage. Builds from `main` are workflow artifacts. Pushing a version tag that matches `package.json` creates a **draft** GitHub Release after all four builds pass. Check the artifacts and publish the draft manually. Release notes for 0.1.0 are in [docs/releases/0.1.0.md](docs/releases/0.1.0.md).
+See [third-party notices](THIRD-PARTY-NOTICES.md) and the [v0.1.0 experimental beta notes](docs/releases/0.1.0.md).
 
-- **macOS** builds without a Developer ID use an ad-hoc signature and are not notarized. Gatekeeper may block downloads, particularly when launched on a different Mac. For signed and notarized tag builds, supply the `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID` repository secrets. [electron-builder macOS signing](https://www.electron.build/v26/docs/features/code-signing/code-signing-mac/).
-- **Windows** builds are unsigned unless the tag build has `WINDOWS_CSC_LINK` and `WINDOWS_CSC_KEY_PASSWORD` configured. SmartScreen may warn about unsigned or unfamiliar installers. [electron-builder Windows signing](https://www.electron.build/v26/docs/features/code-signing/code-signing-win/).
-- **Linux** builds use unsigned AppImages. AppImage support varies by distribution. For local troubleshooting on systems without FUSE, the AppImage runtime supports running with `--appimage-extract-and-run`. [AppImage FUSE documentation](https://docs.appimage.org/user-guide/troubleshooting/fuse.html).
+## License
 
-The packaged macOS ARM64 app is covered by the local Electron smoke test. Building an installer only verifies the packaging step. Intel macOS, Windows x64, and Linux x64 have no runtime verification from the current test machine.
+Licensed under the MIT License. See [LICENSE](LICENSE).
 
-To run the smoke test against an existing packaged executable and your local game installation:
-
-```sh
-CELESTE_CONTENT_DIR="/path/to/Celeste/Content" \
-  CELESTE_EDITOR_EXECUTABLE="/path/to/the/packaged/executable" \
-  node tests/electron-smoke.mjs
-```
-
-See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for dependencies and asset ownership. Packaged applications obtain their game and mod assets from your installation at runtime.
-
-## Limits
-
-Runtime-defined sprite banks, mod DLLs, Everest runtime hooks and the enabled-mod blacklist are outside the standalone asset model. The resolver supports standard root-level portrait definitions, PNG textures and XML BMFont files. Multiple pages originating within one reference share its authored call-site position. Chromium’s CJK composition path was exercised in Electron on macOS ARM64. Native Pinyin candidate selection and Windows/Linux runtime behavior remain unverified.
+Third-party components retain their respective licenses.
+See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

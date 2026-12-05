@@ -75,6 +75,7 @@ function App() {
   const renameRequest = useRef(0);
   const explorerHistory = useRef<{undo: ExplorerAction[]; redo: ExplorerAction[]}>({undo: [], redo: []});
   const [draggedId, setDraggedId] = useState<string>();
+  const dragSource = useRef<string>(undefined);
   const [drop, setDrop] = useState<{id: string; after: boolean}>();
   const [message, setMessage] = useState('');
   const [error, setError] = useState(false);
@@ -266,8 +267,10 @@ function App() {
     languageRequest.current = languageRequest.current.map(request => request + 1);
     if (keepDrafts) {
       const refreshed = await Promise.allSettled([...sessionMap.current].map(async ([file, session]) => {
-        session.replaceResources(await window.editor.readLanguage(next.id, file));
+        const resources = await window.editor.readLanguage(next.id, file);
+        if (activeProject.current === next.id) session.replaceResources(resources);
       }));
+      if (activeProject.current !== next.id) return;
       syncDirty();
       setProject(next);
       setLayouts([]);
@@ -339,6 +342,14 @@ function App() {
       if (!sameProject && dirtyCount && !(await window.editor.confirmDiscard())) return;
       await activate(paths, context, sameProject);
     } catch (error) {status(cleanError(error), true);}
+    finally {setBusy(false);}
+  }
+
+  async function refreshResources() {
+    if (!project || busy || saving) return;
+    setBusy(true);
+    try {await activate(project.paths, context, true);}
+    catch (error) {status(cleanError(error), true);}
     finally {setBusy(false);}
   }
 
@@ -486,14 +497,15 @@ function App() {
   }
 
   function clearDrag() {
+    dragSource.current = undefined;
     setDraggedId(undefined);
     setDrop(undefined);
   }
 
   function reorderEntry(target: string, afterTarget: boolean) {
-    const id = draggedId;
+    const id = dragSource.current;
     clearDrag();
-    if (!session || !id || !canReorder || !reorderable.has(target) || id === target) return;
+    if (!session || !id || !canReorder || !reorderable.has(id) || !reorderable.has(target) || id === target) return;
     const before = [...reorderable];
     const after = before.filter(key => key !== id);
     after.splice(after.indexOf(target) + Number(afterTarget), 0, id);
@@ -648,6 +660,9 @@ function App() {
               <span>{paths.mod.split(/[\\/]/).at(-1)}</span>
             </button>)}
           </details> : <button disabled><span>{t('Open Recent')}</span></button>}
+          <button disabled={!project || busy || saving} onClick={() => closeMenu(() => void refreshResources())}>
+            <span>{t('Refresh resources')}</span>
+          </button>
           <button className="save-button" disabled={!session?.dirty || saving || busy} onClick={() => closeMenu(() => void save())}>
             <span>{t(saving ? 'Saving…' : 'Save')}</span><kbd>{mac ? '⌘S' : 'Ctrl+S'}</kbd>
           </button>
@@ -713,7 +728,7 @@ function App() {
           </form>}
           <div className="entry-list" ref={explorer.ref} onScroll={explorer.onScroll}
             onDragOver={event => {
-              if (!draggedId || !canReorder) return;
+              if (!dragSource.current || !canReorder) return;
               const list = event.currentTarget;
               const rect = list.getBoundingClientRect();
               if (event.clientY < rect.top + 22) list.scrollTop -= 12;
@@ -748,13 +763,14 @@ function App() {
                 data-drop={drop?.id === key ? (drop.after ? 'after' : 'before') : undefined}
                 onDragStart={event => {
                   if (!reorderable.has(key)) {event.preventDefault(); return;}
+                  dragSource.current = key;
                   setDraggedId(key);
                   event.dataTransfer.effectAllowed = 'move';
                   event.dataTransfer.setData('text/plain', id);
                 }}
                 onDragEnd={clearDrag}
                 onDragOver={event => {
-                  if (!draggedId || !reorderable.has(key) || draggedId === key) return;
+                  if (!dragSource.current || !reorderable.has(key) || dragSource.current === key) return;
                   event.preventDefault();
                   event.dataTransfer.dropEffect = 'move';
                   const bounds = event.currentTarget.getBoundingClientRect();
@@ -765,7 +781,7 @@ function App() {
                   if (drop?.id === key && !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDrop(undefined);
                 }}
                 onDrop={event => {
-                  if (!draggedId || !reorderable.has(key)) return;
+                  if (!dragSource.current || !reorderable.has(key)) return;
                   event.preventDefault();
                   const bounds = event.currentTarget.getBoundingClientRect();
                   reorderEntry(key, event.clientY > bounds.top + bounds.height / 2);

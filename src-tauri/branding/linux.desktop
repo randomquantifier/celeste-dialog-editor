@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+Name[zh]=蔚蓝对话编辑器
+Exec={{exec}}{{exec_arg}}
+Icon={{icon}}
+Categories={{categories}}
+Terminal=false

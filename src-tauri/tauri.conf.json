@@ -1,0 +1,35 @@
+{
+  "productName": "Celeste Dialogue Editor",
+  "version": "0.1.0",
+  "identifier": "io.github.randomquantifier.celeste-dialog-editor-tauri",
+  "build": {
+    "beforeBuildCommand": "npm run build:tauri",
+    "beforeDevCommand": "npm run build:tauri",
+    "frontendDist": "../dist-tauri",
+    "beforeBundleCommand": "node scripts/bundle-notices.mjs"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app"
+    ],
+    "icon": [
+      "../assets/app-icon.png",
+      "../build-resources/icon.icns",
+      "../build-resources/icon.ico"
+    ],
+    "resources": {
+      "../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
+      "generated-licenses/": "licenses/"
+    },
+    "macOS": {
+      "minimumSystemVersion": "14.0"
+    }
+  }
+}

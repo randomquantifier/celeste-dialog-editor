@@ -1,0 +1,19 @@
+{
+  "identifier": "editor",
+  "description": "Local editor window",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-preferences",
+    "allow-pick-directory",
+    "allow-pick-resource",
+    "allow-open-project",
+    "allow-read-language",
+    "allow-read-asset",
+    "allow-save-language",
+    "allow-set-preferences",
+    "allow-set-dirty",
+    "allow-confirm-discard"
+  ]
+}

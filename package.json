@@ -13,18 +13,22 @@
     "start": "npm run build && electron .",
     "test": "node --test tests/*.test.mjs",
     "smoke": "npm run build && node tests/electron-smoke.mjs",
-    "package": "npm run build && electron-builder --config electron-builder.config.cjs --publish never"
+    "package": "npm run build && electron-builder --config electron-builder.config.cjs --publish never",
+    "build:tauri": "node build-tauri.mjs",
+    "tauri": "tauri"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.2",
+    "@tauri-apps/api": "2.13.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "yaml": "^2.9.1",
     "yauzl": "^3.4.0"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2.13.0",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
@@ -36,10 +40,6 @@
   },
   "description": "A visual dialogue editor and preview tool for Celeste mods.",
   "author": "randomquantifier",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/randomquantifier/celeste-dialog-gui.git"
-  },
   "overrides": {
     "minimatch@>=7.0.0": "11.0.10",
     "app-builder-lib": {
@@ -48,5 +48,6 @@
     "node-gyp": {
       "tar": "8.1.0"
     }
-  }
+  },
+  "license": "MIT"
 }
