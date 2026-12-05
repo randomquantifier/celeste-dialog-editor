@@ -57,7 +57,7 @@ export function RenameMenu({x, y, rename, close}: {x: number; y: number; rename(
     return () => document.removeEventListener('pointerdown', outside);
   }, [close]);
   return <div className="entry-context-menu" role="menu" aria-label={t('Dialogue ID actions')}
-    style={{left: Math.max(4, Math.min(x, innerWidth - 142)), top: Math.max(4, Math.min(y, innerHeight - 44))}}
+    style={{left: `clamp(4px, ${x}px, calc(100vw - 142px))`, top: `clamp(4px, ${y}px, calc(100vh - 44px))`}}
     onKeyDown={event => {if (event.key === 'Escape') {event.stopPropagation(); close(true);}}}>
     <button ref={button} type="button" role="menuitem" onClick={rename}>{t('Rename')}</button>
   </div>;

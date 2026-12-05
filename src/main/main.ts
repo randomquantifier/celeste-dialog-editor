@@ -10,6 +10,7 @@ import {defaultAppearance, parseAppearance, selectedTheme} from '../theme.ts';
 import {findContent, openProject} from './project.ts';
 import type {Preferences, ProjectPaths} from '../shared.ts';
 import type {PreviewContext} from '../core/dialogue.ts';
+import {parseUiScale} from '../ui-scale.ts';
 
 const page = join(__dirname, 'index.html');
 const pageUrl = pathToFileURL(page).href;
@@ -34,13 +35,13 @@ async function initializePreferences() {
   try {
     const value = JSON.parse(await readFile(preferenceFile(), 'utf8')) as Preferences;
     let shortcuts: Shortcuts = {};
-    try {shortcuts = value.shortcutVersion === 2 ? validatedShortcuts(value.shortcuts) : migrateShortcuts(value.shortcuts);}
+    try {shortcuts = value.shortcutVersion === 2 ? validatedShortcuts(value.shortcuts, true) : migrateShortcuts(value.shortcuts);}
     catch { /* A stale binding must not discard the recent projects. */ }
     preferences = {shortcutVersion: 2, recent: (Array.isArray(value.recent) ? value.recent : [])
       .filter(paths => typeof paths?.content === 'string' && typeof paths?.mod === 'string').slice(0, 8),
     contentPath: typeof value.contentPath === 'string' ? value.contentPath : undefined,
     context: names(value.context ?? {}), shortcuts, appearance: parseAppearance(value.appearance),
-    appearanceVersion: value.appearanceVersion, uiLanguage: uiLanguage(value.uiLanguage)};
+    appearanceVersion: value.appearanceVersion, uiLanguage: uiLanguage(value.uiLanguage), uiScale: parseUiScale(value.uiScale)};
     if (value.appearanceVersion === undefined && value.appearance) {
       try {
         // Retire the old preset list once, with a local recovery copy.
@@ -117,6 +118,7 @@ function createWindow() {
     webPreferences: {preload: join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false},
   });
   window = main;
+  main.webContents.setZoomFactor(parseUiScale(preferences.uiScale) / 100);
   if (process.platform === 'darwin' && !icon.isEmpty()) app.dock?.setIcon(icon);
   updateMenu();
   main.webContents.setWindowOpenHandler(() => ({action: 'deny'}));
@@ -179,6 +181,12 @@ handle('appearance', async (appearance: unknown) => {
   const theme = activeTheme();
   nativeTheme.themeSource = theme.scheme;
   window?.setBackgroundColor(theme.colors.bg);
+  await savePreferences();
+});
+handle('ui-scale', async (value: unknown) => {
+  const uiScale = parseUiScale(value);
+  preferences = {...preferences, uiScale};
+  window?.webContents.setZoomFactor(uiScale / 100);
   await savePreferences();
 });
 handle('pick', async (kind: 'content' | 'mod') => {

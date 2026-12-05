@@ -4,7 +4,7 @@ mod packs;
 mod project;
 
 use project::{Paths, Project, ProjectInfo, SAVE_LIMIT};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -22,6 +22,19 @@ use tauri_plugin_dialog::{
 };
 
 type Result<T> = std::result::Result<T, String>;
+const DEFAULT_UI_SCALE: u64 = 100;
+const UI_SCALES: [u64; 8] = [75, 90, 100, 110, 125, 150, 175, 200];
+const OPEN_PROJECT_MENU_ID: &str = "open-project";
+
+fn valid_ui_scale(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|scale| UI_SCALES.contains(scale))
+}
+
+fn load_ui_scale<'de, D: Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<u64>, D::Error> {
+    Value::deserialize(input).map(|value| valid_ui_scale(&value))
+}
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -34,6 +47,11 @@ struct Preferences {
     appearance: Option<Value>,
     appearance_version: Option<u32>,
     ui_language: Option<String>,
+    #[serde(
+        deserialize_with = "load_ui_scale",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ui_scale: Option<u64>,
 }
 
 struct Editor {
@@ -392,7 +410,15 @@ async fn save_language(
 }
 
 #[tauri::command]
-fn set_preferences(app: AppHandle, state: EditorState<'_>, patch: Value) -> Result<()> {
+fn set_preferences(
+    window: tauri::WebviewWindow,
+    state: EditorState<'_>,
+    patch: Value,
+) -> Result<()> {
+    let ui_scale = patch
+        .get("uiScale")
+        .map(|value| valid_ui_scale(value).ok_or("Unsupported UI scale."))
+        .transpose()?;
     let mut editor = state.lock().unwrap();
     let content = patch["contentPath"].as_str().map(Path::new);
     if content.is_some_and(|path| !editor.content_grants.contains(path)) {
@@ -416,11 +442,19 @@ fn set_preferences(app: AppHandle, state: EditorState<'_>, patch: Value) -> Resu
         if let Some(language) = patch["uiLanguage"].as_str() {
             prefs.ui_language = Some(if language == "zh-CN" { "zh-CN" } else { "en" }.into());
         }
+        if let Some(scale) = ui_scale {
+            prefs.ui_scale = Some(scale);
+        }
     })?;
     let chinese = editor.chinese();
     drop(editor);
     if patch.get("uiLanguage").is_some() {
-        apply_branding(&app, chinese).map_err(|err| err.to_string())?;
+        apply_branding(window.app_handle(), chinese).map_err(|err| err.to_string())?;
+    }
+    if let Some(scale) = ui_scale {
+        window
+            .set_zoom(scale as f64 / 100.0)
+            .map_err(|err| err.to_string())?;
     }
     Ok(())
 }
@@ -530,7 +564,7 @@ fn product_name(chinese: bool) -> &'static str {
 }
 
 fn apply_branding(app: &AppHandle, chinese: bool) -> tauri::Result<()> {
-    use tauri::menu::{AboutMetadata, Menu, PredefinedMenuItem};
+    use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
     let name = product_name(chinese);
     let menu = Menu::default(app)?;
     let items = menu.items()?;
@@ -581,6 +615,24 @@ fn apply_branding(app: &AppHandle, chinese: bool) -> tauri::Result<()> {
             container.insert(&PredefinedMenuItem::quit(app, Some(&quit))?, 7)?;
         }
     }
+    let file_title = if chinese { "文件" } else { "File" };
+    let open = MenuItem::with_id(
+        app,
+        OPEN_PROJECT_MENU_ID,
+        if chinese { "打开…" } else { "Open…" },
+        true,
+        Some("CmdOrCtrl+O"),
+    )?;
+    if let Some(file) = items
+        .iter()
+        .filter_map(|item| item.as_submenu())
+        .find(|submenu| submenu.text().is_ok_and(|title| title == "File"))
+    {
+        file.set_text(file_title)?;
+        file.insert(&open, 0)?;
+    } else {
+        menu.prepend(&Submenu::with_items(app, file_title, true, &[&open])?)?;
+    }
     app.set_menu(menu)?;
     if let Some(window) = app.get_webview_window("main") {
         window.set_title(name)?;
@@ -590,9 +642,16 @@ fn apply_branding(app: &AppHandle, chinese: bool) -> tauri::Result<()> {
 
 fn create_window(app: &AppHandle) -> tauri::Result<()> {
     let state = app.state::<Mutex<Editor>>();
-    let chinese = state.lock().unwrap().chinese();
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    let (chinese, scale) = {
+        let editor = state.lock().unwrap();
+        (
+            editor.chinese(),
+            editor.prefs.ui_scale.unwrap_or(DEFAULT_UI_SCALE),
+        )
+    };
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .disable_drag_drop_handler()
+        .zoom_hotkeys_enabled(false)
         .title(product_name(chinese))
         .inner_size(1380.0, 900.0)
         .min_inner_size(850.0, 570.0)
@@ -610,6 +669,7 @@ fn create_window(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .build()?;
+    window.set_zoom(scale as f64 / 100.0)?;
     Ok(())
 }
 
@@ -641,6 +701,14 @@ fn main() {
             set_dirty,
             confirm_discard
         ])
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == OPEN_PROJECT_MENU_ID {
+                if let Some(window) = app.get_webview_window("main") {
+                    // The renderer owns the Open workflow and its in-flight guard.
+                    let _ = window.eval("window.dispatchEvent(new Event('editor-open-project'))");
+                }
+            }
+        })
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 let owned = window.clone();
@@ -681,4 +749,30 @@ fn main() {
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod preference_tests {
+    use super::*;
+
+    #[test]
+    fn ui_scale_round_trips_and_ignores_invalid_saved_values() {
+        for scale in UI_SCALES {
+            let prefs: Preferences = serde_json::from_value(json!({ "uiScale": scale })).unwrap();
+            assert_eq!(prefs.ui_scale, Some(scale));
+            assert_eq!(serde_json::to_value(prefs).unwrap()["uiScale"], scale);
+        }
+        for saved in [
+            json!({}),
+            json!({"uiScale": null}),
+            json!({"uiScale": 101}),
+            json!({"uiScale": "125"}),
+        ] {
+            let mut saved = saved;
+            saved["uiLanguage"] = json!("zh-CN");
+            let prefs: Preferences = serde_json::from_value(saved).unwrap();
+            assert_eq!(prefs.ui_scale.unwrap_or(DEFAULT_UI_SCALE), 100);
+            assert_eq!(prefs.ui_language.as_deref(), Some("zh-CN"));
+        }
+    }
 }

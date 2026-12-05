@@ -8,6 +8,8 @@ import type {Appearance} from '../theme.ts';
 import {applyTheme} from './appearance.tsx';
 import {Profiler, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {uiLanguage} from '../i18n.ts';
+import {defaultUiScale, parseUiScale, stepUiScale} from '../ui-scale.ts';
+import type {UiScale} from '../ui-scale.ts';
 import type {UiLanguage} from '../i18n.ts';
 import type {CSSProperties} from 'react';
 import {createRoot} from 'react-dom/client';
@@ -58,6 +60,11 @@ function App() {
   const [appearance, setAppearance] = useState(defaultAppearance);
   const appearanceRequest = useRef(0);
   const [appearanceError, setAppearanceError] = useState('');
+  const [uiScale, setUiScale] = useState<UiScale>(defaultUiScale);
+  const pendingScale = useRef<UiScale>(defaultUiScale);
+  const scaleWrites = useRef(Promise.resolve());
+  const [scaleError, setScaleError] = useState('');
+  const opening = useRef(false);
   const [context, setContext] = useState<PreviewContext>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsError, setSettingsError] = useState('');
@@ -308,6 +315,8 @@ function App() {
         setInterfaceLanguage(nextLanguage);
         setLanguage(nextLanguage);
         setAppearance(stored.appearance ?? defaultAppearance);
+        pendingScale.current = parseUiScale(stored.uiScale);
+        setUiScale(pendingScale.current);
         setContext(stored.context);
         if (stored.recent[0]) await activate(stored.recent[0], stored.context);
         else setSettingsOpen(true);
@@ -324,7 +333,8 @@ function App() {
   }, []);
 
   async function openMod(recent?: ProjectPaths) {
-    if (busy || saving) return;
+    if (busy || saving || opening.current) return;
+    opening.current = true;
     setBusy(true);
     try {
       let paths = recent;
@@ -341,8 +351,29 @@ function App() {
       if (sameProject && JSON.stringify(project.paths.extras ?? []) === JSON.stringify(paths.extras ?? [])) return;
       if (!sameProject && dirtyCount && !(await window.editor.confirmDiscard())) return;
       await activate(paths, context, sameProject);
+      setSettingsOpen(false);
     } catch (error) {status(cleanError(error), true);}
-    finally {setBusy(false);}
+    finally {
+      opening.current = false;
+      setBusy(false);
+    }
+  }
+
+  function openProject() {
+    closeMenu(() => void openMod());
+  }
+
+  function changeUiScale(scale: UiScale) {
+    pendingScale.current = scale;
+    setUiScale(scale);
+    setScaleError('');
+    scaleWrites.current = scaleWrites.current.then(async () => {
+      if (pendingScale.current !== scale) return;
+      try {await window.editor.setUiScale(scale);}
+      catch (error) {
+        if (pendingScale.current === scale) setScaleError(cleanError(error));
+      }
+    });
   }
 
   async function refreshResources() {
@@ -574,9 +605,26 @@ function App() {
   useEffect(() => {
     function keyboard(event: KeyboardEvent) {
       if (event.key === 'Escape' && fileMenu.current?.open) fileMenu.current.open = false;
-      if (event.isComposing || settingsOpen || widgetEdit || document.querySelector('.command-picker[open]')) return;
+      if (event.isComposing) return;
       const mod = mac ? event.metaKey : event.ctrlKey;
       const key = event.key.toLowerCase();
+      if (mod && !(mac ? event.ctrlKey : event.metaKey) && !event.altKey) {
+        const zoom = key === '+' || key === '=' ? 1 : key === '-' ? -1 : key === '0' && !event.shiftKey ? 0 : undefined;
+        const open = key === 'o' && !event.shiftKey;
+        if (open || zoom !== undefined) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat) {
+            if (open) openProject();
+            else if (zoom !== undefined) {
+              const next = stepUiScale(pendingScale.current, zoom);
+              if (next !== pendingScale.current || scaleError) changeUiScale(next);
+            }
+          }
+          return;
+        }
+      }
+      if (settingsOpen || widgetEdit || document.querySelector('.command-picker[open]')) return;
       const undoDirection = mod && key === 'z' ? (event.shiftKey ? 'redo' : 'undo')
         : (!mac && mod && key === 'y' ? 'redo' : undefined);
       if (undoDirection && !event.altKey && event.target instanceof Element) {
@@ -599,7 +647,11 @@ function App() {
       else void save(event.shiftKey);
     }
     window.addEventListener('keydown', keyboard, true);
-    return () => window.removeEventListener('keydown', keyboard, true);
+    window.addEventListener('editor-open-project', openProject);
+    return () => {
+      window.removeEventListener('keydown', keyboard, true);
+      window.removeEventListener('editor-open-project', openProject);
+    };
   });
 
   function create(id: string, slot: Slot) {
@@ -650,8 +702,8 @@ function App() {
       <details className="file-menu" ref={fileMenu}>
         <summary>{t("File")} <span aria-hidden="true">⌄</span></summary>
         <div className="file-dropdown">
-          <button disabled={busy || saving} onClick={() => closeMenu(() => void openMod())}>
-            <span>{t('Open…')}</span>
+          <button disabled={busy || saving} onClick={openProject} aria-keyshortcuts={mac ? 'Meta+O' : 'Control+O'}>
+            <span>{t('Open…')}</span><kbd>{mac ? '⌘O' : 'Ctrl+O'}</kbd>
           </button>
           {preferences.recent.length > 0 ? <details className="recent-projects">
             <summary>{t('Open Recent')} <span aria-hidden="true">⌄</span></summary>
@@ -838,6 +890,7 @@ function App() {
     {settingsOpen && <ProjectSettings paths={project?.paths} context={context} preferences={preferences} busy={busy}
       uiLocale={language} onLanguage={changeLanguage} languageError={languageError}
       error={settingsError} appearance={appearance} onAppearance={changeAppearance} appearanceError={appearanceError}
+      uiScale={uiScale} onUiScale={changeUiScale} scaleError={scaleError}
       dependencyWarnings={project?.dependencyWarnings} discoveryLog={project?.discoveryLog} onClose={() => setSettingsOpen(false)} onApply={apply} />}
   </div>;
 }

@@ -74,6 +74,8 @@ Test UTF-8 with and without BOM, both UTF-16 byte orders, CJK, astral characters
 
 Tauri uses WebView2 on Windows, WKWebView on macOS and WebKitGTK on Linux. Publish supported versions based on packaged-app testing with actual WebView versions recorded. [Tauri WebView versions](https://v2.tauri.app/reference/webview-versions/) · [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/)
 
+The editor applies its saved UI scale through Tauri page zoom. The pinned runtime uses `WKWebView.pageZoom` on macOS, the WebView2 controller zoom factor on Windows, and `WebKitWebView:zoom-level` on Linux. Page zoom lets the WebView own viewport layout and pointer coordinates. The dialogue canvas retains its 1800 × 400 backing coordinates, and glyph hit testing maps the displayed canvas rectangle into that space. [WKWebView](https://developer.apple.com/documentation/webkit/wkwebview/pagezoom) · [WebView2](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/overview-features-apis#zooming) · [WebKitGTK](https://webkitgtk.org/reference/webkit2gtk/stable/method.WebView.set_zoom_level.html)
+
 ## Incremental migration and exit criteria
 
 1. **Pin the baseline.** Capture feature and packaging checklists from the README, behavior docs, existing smoke suite and workflows. Capture same-machine Electron release-build measurements and portable fixture results. Keep licensed installed-game fixtures local or opt-in. Record release revision, fixture checksum and the exact workloads.

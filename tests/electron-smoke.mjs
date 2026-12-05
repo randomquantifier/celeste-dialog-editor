@@ -727,6 +727,12 @@ try {
   const colorsBefore = await evaluate("document.querySelector('canvas').toDataURL()");
   const dualGeometry = await toolbarGeometry();
   await openAppearance();
+  const initialWidth = await evaluate('innerWidth');
+  await choose('UI scale', '125');
+  await until(`Math.abs(innerWidth - ${initialWidth / 1.25}) < 3`);
+  await key('0', 'Digit0', modKey, 48);
+  await until(`innerWidth === ${initialWidth} && document.querySelector('[aria-label="UI scale"]').value === '100'`);
+  assert.equal(await evaluate("document.querySelector('canvas').toDataURL()"), colorsBefore);
   assert.deepEqual(await evaluate("[...document.querySelectorAll('.appearance select[aria-label=\"Theme preset\"] option')].map(option => option.textContent)"),
     ['Xtra Dark', 'Xtra Light']);
   await choose('Theme preset', 'light');
@@ -777,12 +783,12 @@ try {
   await openAppearance();
   await themeField('Preset name', 'Smoke Light');
   await button('Save as custom preset');
-  await until("document.querySelector('.appearance select').selectedOptions[0].textContent === 'Smoke Light'");
+  await until(`document.querySelector('[aria-label="Theme preset"]').selectedOptions[0].textContent === 'Smoke Light'`);
   await themeField('Preset name', 'Smoke Light Renamed');
   await button('Rename');
-  await until("document.querySelector('.appearance select').selectedOptions[0].textContent === 'Smoke Light Renamed'");
+  await until(`document.querySelector('[aria-label="Theme preset"]').selectedOptions[0].textContent === 'Smoke Light Renamed'`);
   await button('Duplicate');
-  await until("document.querySelector('.appearance select').selectedOptions[0].textContent === 'Smoke Light Renamed Copy'");
+  await until(`document.querySelector('[aria-label="Theme preset"]').selectedOptions[0].textContent === 'Smoke Light Renamed Copy'`);
   await button('Delete…');
   await button('Delete Smoke Light Renamed Copy');
   await until(rootColor('rgb(18, 18, 18)'));

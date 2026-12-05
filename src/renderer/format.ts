@@ -9,14 +9,14 @@ export function migrateShortcuts(input: Shortcuts = {}) {
   for (const effect of effects) {
     if (oldDefaults[effect] && next[effect] === oldDefaults[effect]) delete next[effect];
   }
-  return validatedShortcuts(next);
+  return validatedShortcuts(next, true);
 }
 
 export const defaultShortcuts: Record<Effect, string> = {
   wave: 'Mod-i', shake: 'Mod-Alt-g', impact: 'Mod-b', size: 'Mod-Alt-b', color: 'Mod-Alt-l', speed: 'Mod-Alt-t',
 };
 
-export function validatedShortcuts(values: Shortcuts = {}): Shortcuts {
+export function validatedShortcuts(values: Shortcuts = {}, loading = false): Shortcuts {
   const cleaned: Shortcuts = {};
   const used = [new Set<string>(), new Set<string>()];
   for (const effect of effects) {
@@ -30,6 +30,11 @@ export function validatedShortcuts(values: Shortcuts = {}): Shortcuts {
       throw new Error(effectLabels[effect] + ' shortcut must use modifiers and a letter or digit, such as Mod-Alt-w.');
     }
     const keyName = key.toLowerCase();
+    if (['o', '0'].includes(keyName) && parts.length === 1 && ['Mod', 'Cmd', 'Ctrl'].includes(parts[0])) {
+      if (!loading) throw new Error('Open and UI scale shortcuts are reserved.');
+      cleaned[effect] = '';
+      continue;
+    }
     const command = parts.some(part => ['Mod', 'Ctrl', 'Cmd'].includes(part));
     const devTools = ['i', 'j', 'c'].includes(keyName) &&
       ((parts.includes('Alt') && parts.some(part => part === 'Cmd' || part === 'Mod')) ||

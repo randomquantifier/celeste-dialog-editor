@@ -3,6 +3,8 @@ import {useEffect, useRef, useState} from 'react';
 import {builtinThemes, defaultAppearance, colorKeys, colorLabels, hexColor, maxPresets, maxThemeBytes,
   parseTheme, selectedTheme, serializeTheme, sizeKeys, sizing, themeName} from '../theme.ts';
 import type {Appearance, ColorKey, Theme} from '../theme.ts';
+import {defaultUiScale, parseUiScale, uiScales} from '../ui-scale.ts';
+import type {UiScale} from '../ui-scale.ts';
 
 export function applyTheme(theme: Theme) {
   const root = document.documentElement;
@@ -36,8 +38,9 @@ function ColorControl({label, color, base, change}: {
   </div>;
 }
 
-export function AppearanceSettings({appearance, onChange, saveError}: {
+export function AppearanceSettings({appearance, onChange, saveError, uiScale, onUiScale, scaleError}: {
   appearance: Appearance; onChange: (value: Appearance) => void; saveError: string;
+  uiScale: UiScale; onUiScale: (scale: UiScale) => void; scaleError: string;
 }) {
   const base = selectedTheme(appearance);
   const current = appearance.draft ?? base;
@@ -97,6 +100,16 @@ export function AppearanceSettings({appearance, onChange, saveError}: {
   return <details className="appearance">
     <summary>{t("Appearance")}</summary>
     <div className="appearance-content">
+      <div className="theme-fields">
+        <label>{t('UI scale')}<select aria-label={t('UI scale')} value={uiScale} onChange={event => onUiScale(parseUiScale(Number(event.target.value)))}>
+          {uiScales.map(scale => <option key={scale} value={scale}>{scale}%</option>)}
+        </select></label>
+        <div className="theme-actions ui-scale-actions">
+          <button type="button" className="button small" disabled={uiScale === defaultUiScale && !scaleError}
+            onClick={() => onUiScale(defaultUiScale)}>{t('Reset UI scale')}</button>
+        </div>
+      </div>
+      {scaleError && <div className="error-box" role="alert">{t('Could not save UI scale. {detail}', {detail: diagnostic(scaleError)})}</div>}
       <div className="theme-fields">
         <label>{t("Theme preset")}<select aria-label={t("Theme preset")} value={appearance.selected} onChange={event => {
           onChange({...appearance, selected: event.target.value, draft: undefined});

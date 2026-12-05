@@ -50,7 +50,7 @@ const bridge: EditorBridge = {
     let shortcuts = {};
     try {
       shortcuts = prefs.shortcutVersion === 2
-        ? validatedShortcuts(prefs.shortcuts ?? undefined)
+        ? validatedShortcuts(prefs.shortcuts ?? undefined, true)
         : migrateShortcuts(prefs.shortcuts ?? undefined);
     } catch { /* A stale binding should not discard recent projects. */ }
     return {
@@ -67,6 +67,7 @@ const bridge: EditorBridge = {
   },
   setUiLanguage: uiLanguage => command('set_preferences', { patch: { uiLanguage } }),
   setAppearance: appearance => command('set_preferences', { patch: { appearance: parseAppearance(appearance) } }),
+  setUiScale: uiScale => command('set_preferences', { patch: { uiScale } }),
   setContext: (context, shortcuts, contentPath) => command('set_preferences', {
     patch: { context, shortcuts: shortcuts === undefined ? undefined : validatedShortcuts(shortcuts), contentPath },
   }),

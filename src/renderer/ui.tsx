@@ -1,6 +1,7 @@
 import {diagnostic, t} from './language.ts';
 import {AppearanceSettings} from './appearance.tsx';
 import type {Appearance} from '../theme.ts';
+import type {UiScale} from '../ui-scale.ts';
 import {useEffect, useRef, useState} from 'react';
 import type {KeyboardEvent, PointerEvent} from 'react';
 import type {UiLanguage} from '../i18n.ts';
@@ -46,10 +47,11 @@ export function Separator({axis, value, onChange}: {axis: 'x' | 'y'; value: numb
     }} onPointerMove={move} onDoubleClick={() => onChange(axis === 'x' ? 0.42 : 0.48)} onKeyDown={key} />;
 }
 
-export function ProjectSettings({paths, preferences, context, busy, error, dependencyWarnings, discoveryLog, appearance, onAppearance, appearanceError, uiLocale, onLanguage, languageError, onClose, onApply}: {
+export function ProjectSettings({paths, preferences, context, busy, error, dependencyWarnings, discoveryLog, appearance, onAppearance, appearanceError, uiScale, onUiScale, scaleError, uiLocale, onLanguage, languageError, onClose, onApply}: {
   paths?: ProjectPaths; preferences: Preferences; context: PreviewContext; busy: boolean; error: string;
   dependencyWarnings?: string[]; discoveryLog?: string[];
   appearance: Appearance; onAppearance: (value: Appearance) => void; appearanceError: string;
+  uiScale: UiScale; onUiScale: (scale: UiScale) => void; scaleError: string;
   uiLocale: UiLanguage; onLanguage: (language: UiLanguage) => void; languageError: string;
   onClose: () => void; onApply: (paths: ProjectPaths, context: PreviewContext, shortcuts: Shortcuts) => Promise<void>;
 }) {
@@ -103,7 +105,8 @@ export function ProjectSettings({paths, preferences, context, busy, error, depen
           </select>
         </label>
         {languageError && <div className="error-box" role="alert">{t(languageError)}</div>}
-        <AppearanceSettings appearance={appearance} onChange={onAppearance} saveError={appearanceError} />
+        <AppearanceSettings appearance={appearance} onChange={onAppearance} saveError={appearanceError}
+          uiScale={uiScale} onUiScale={onUiScale} scaleError={scaleError} />
         <fieldset><legend>{t("Folders")}</legend>
           <label>{t("Celeste installation or Content folder")}
             <div className="path-picker"><input value={draft.content} placeholder={t("Choose a Celeste folder")} readOnly />

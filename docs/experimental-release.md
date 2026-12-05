@@ -1,6 +1,6 @@
 # Experimental beta release checklist
 
-## Repository and distribution audit
+## v0.1.0 repository and distribution audit
 
 - The source tree and historical filename list were checked for Node dependencies, Rust targets, bundles, installer files, signing credentials, and local game or mod assets. Those outputs stay outside the tracked source set. A path and private-key marker scan found no hits in the publishable files. The only binary assets in that set are editor icons. The package reads local game assets at runtime.
 - Use hosted workflow artifacts for public distribution. Local macOS review builds contain source path strings from the local precompiled Rust standard library. The workflow uses a clean hosted checkout and remaps paths for newly compiled Rust objects.
@@ -11,10 +11,10 @@
 
 ## Draft workflow
 
-Pull requests, `main` pushes and manual runs upload workflow artifacts. A pushed version tag such as `v0.1.0` runs the same four builders. After the package jobs pass, a separate job checks the Rust, npm and bundle versions against the tag, verifies the expected packages and notes, and creates a **draft pre-release** with the five installers and `SHA256SUMS.txt`. Package builders have read-only repository permissions. The draft job alone has permission to create the draft.
+Pull requests, `main` pushes and manual runs upload workflow artifacts. A pushed version tag such as `v0.1.1` runs the same four builders. After the package jobs pass, a separate job checks the Rust, npm and bundle versions against the tag, verifies the expected packages and notes, and creates a **draft pre-release** with the five installers and `SHA256SUMS.txt`. Package builders have read-only repository permissions. The draft job alone has permission to create the draft.
 
 The release assets use `Celeste-Dialogue-Editor-<version>-<platform>.<extension>`. The platform fields are `mac-arm64`, `mac-x64`, `windows-x64`, and `linux-x64`. Linux supplies both Debian and AppImage packages. The GitHub draft needs a separate manual publication decision after review.
 
-## Local verification
+## v0.1.0 local verification
 
 The complete Node suite passed all 45 tests with the installed ten-language dialogue exports. The shared Electron smoke suite passed with Secret Santa Collab, Vivid Abyss II, and Stroll fixtures. The pinned backend comparison matched 152 resource layers, 412 asset hashes, and both Secret Santa dialogue languages. Eleven Rust tests passed on ARM64 and under Rosetta for Intel. The local draft script was exercised with a mock GitHub CLI for a wrong tag, missing installer, and valid five-package set. Windows and Linux packaging remain unverified until their hosted jobs run.

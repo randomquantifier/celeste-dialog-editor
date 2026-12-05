@@ -10,9 +10,9 @@ Use the matching package from this repository's Releases page once a beta is pub
 
 | System | Package | Installation and runtime |
 | --- | --- | --- |
-| macOS 14 or later | `Celeste-Dialogue-Editor-0.1.0-mac-arm64.dmg` for Apple Silicon or `-mac-x64.dmg` for Intel | Open the DMG and copy **Celeste Dialogue Editor** to your chosen location. macOS supplies WKWebView. |
-| Windows x64 | `Celeste-Dialogue-Editor-0.1.0-windows-x64.exe` | Run the NSIS installer. It can download the Evergreen WebView2 Runtime if missing, which requires internet access. |
-| Linux x64 | `Celeste-Dialogue-Editor-0.1.0-linux-x64.deb` or `-linux-x64.AppImage` | The Debian package installs with `sudo apt install ./<package>.deb` and uses WebKitGTK 4.1. Make the AppImage executable and launch it. It may require FUSE 2. Builds target Ubuntu 24.04, so older distributions may lack compatible system libraries. |
+| macOS 14 or later | `Celeste-Dialogue-Editor-0.1.1-mac-arm64.dmg` for Apple Silicon or `-mac-x64.dmg` for Intel | Open the DMG and copy **Celeste Dialogue Editor** to your chosen location. macOS supplies WKWebView. |
+| Windows x64 | `Celeste-Dialogue-Editor-0.1.1-windows-x64.exe` | Run the NSIS installer. It can download the Evergreen WebView2 Runtime if missing, which requires internet access. |
+| Linux x64 | `Celeste-Dialogue-Editor-0.1.1-linux-x64.deb` or `-linux-x64.AppImage` | The Debian package installs with `sudo apt install ./<package>.deb` and uses WebKitGTK 4.1. Make the AppImage executable and launch it. It may require FUSE 2. Builds target Ubuntu 24.04, so older distributions may lack compatible system libraries. |
 
 The macOS packages are ad-hoc signed and lack Apple notarization. If Gatekeeper blocks a verified download, use the per-app **Open Anyway** option in **System Settings → Privacy & Security** where available. Windows beta installers are unsigned and may trigger SmartScreen or be blocked by organizational policy. Keep those protections enabled. [Apple installation guidance](https://support.apple.com/en-us/102445) · [Windows installer and WebView2](https://v2.tauri.app/distribute/windows-installer/) · [Linux AppImage requirements](https://v2.tauri.app/distribute/appimage/) · [AppImage FUSE troubleshooting](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)
 
@@ -20,7 +20,7 @@ The two desktop editions use independent identifiers and storage. They share a d
 
 ## Open a mod
 
-Use **File → Open** to select an unpacked mod. Select your Celeste installation or its `Content` directory if prompted. Choose a language and an entry. Game resources and dependency packs are read-only. **File → Refresh resources** rebuilds the project resource indexes while retaining open drafts and undo history.
+Use **File → Open** (Command+O on macOS, Ctrl+O on Windows and Linux) to select an unpacked mod. Select your Celeste installation or its `Content` directory if prompted. Choose a language and an entry. Game resources and dependency packs are read-only. **File → Refresh resources** rebuilds the project resource indexes while retaining open drafts and undo history.
 
 ## Development
 
@@ -57,6 +57,8 @@ Use **Locate Current Dialogue** to scroll back to the open ID. If a search hides
 
 Open **File → Settings → Appearance** to try Xtra Dark or Xtra Light. Color pickers, six-digit hex values, native light or dark controls, font sizes, and card styling apply immediately. Appearance changes are stored locally with the other editor preferences. The first launch with these presets resets the old theme list and backs it up as `retired-appearance.json` in the app’s user-data directory. Reset a field or the whole draft to the selected preset.
 
+**UI scale** in Appearance changes the size of the editor interface from 75% to 200% and remembers your choice. Use Command/Ctrl+Plus or Command/Ctrl+Minus to step through the available sizes. Use **Reset UI scale** or Command/Ctrl+0 to return to 100%. In-game dialogue font and size settings are independent of UI scale.
+
 **Save as custom preset** keeps the current values when you switch themes. Custom presets can be saved, renamed, duplicated, or deleted. Uncommitted values reopen on app restart. Switching presets starts with that preset’s saved values. **Export JSON** exports the theme currently on screen, including any edits to its colors or sizes, and **Import JSON** creates a custom preset. Import also accepts flat palettes with a name and window background (`bg`), using defaults for omitted fields.
 
 The palette styles the application around the Canvas preview. Dialogue colors, portrait textures, and bitmap fonts come from the dialogue and game resources.
@@ -69,7 +71,7 @@ The palette styles the application around the Canvas preview. Dialogue colors, p
 - **Wave**, **Shake**, **Impact**, **Large**, **Color**, and **Text speed** work on a selection or on subsequent typing at the caret. Visual Mode groups adjacent text with equal active attributes into runs. Hover over styled text to see its attributes. Place the caret in a run to show its controls. Use **×** to remove an attribute from that run, **+** to add one, or edit the color or multiplier directly. Apply formatting to any partial selection with the toolbar or **+**. Attribute controls leave text selection and wrapping intact.
 - **Source** shows conventional line numbers, syntax, and whitespace. Both modes use the same CodeMirror document, source mapping, clipboard text, and undo history.
 
-The default shortcuts are Command+B for Impact and Command+I for Wave on macOS, with Ctrl equivalents on Windows and Linux. The toolbar shows current shortcuts. Settings accepts CodeMirror key notation and rejects duplicates, standard editing and window combinations, and common Developer Tools accelerators. File shortcuts include **Save** with Command/Ctrl+S, **Save All** with Shift+Command/Ctrl+S, **Reload** with F5, and **Settings** with Command+, or Ctrl+,. Windows reserves Win+I on some systems, so use the File menu or Ctrl+, when Windows intercepts it.
+The default shortcuts are Command+B for Impact and Command+I for Wave on macOS, with Ctrl equivalents on Windows and Linux. The toolbar shows current shortcuts. Settings accepts CodeMirror key notation and rejects duplicates, standard editing and window combinations, and common Developer Tools accelerators. File shortcuts include **Open** with Command/Ctrl+O, **Save** with Command/Ctrl+S, **Save All** with Shift+Command/Ctrl+S, **Reload** with F5, and **Settings** with Command+, or Ctrl+,. Windows reserves Win+I on some systems, so use the File menu or Ctrl+, when Windows intercepts it.
 
 ## Preview, localize, and save
 
@@ -102,9 +104,9 @@ The [architecture proposal](docs/tauri-architecture.md), [paired performance res
 
 The active mod must be unpacked. Mod DLLs, runtime-defined sprite banks, Everest hooks and the enabled-mod blacklist are outside the standalone asset model. The preview models textbox behavior. Runtime cutscenes and map-specific state can add behavior the editor cannot reproduce. Resource indexes are rebuilt on refresh.
 
-Packaged ARM64 macOS has the strongest runtime coverage. Intel Rust tests ran under Rosetta. Native Intel, Windows, Linux, and the macOS 14 support floor still need clean-machine acceptance checks. Real WKWebView CJK input, native picker and close-dialog interactions, and command-chip dragging have partial or pending coverage. See the [platform status](docs/tauri-milestone-3.md#packaging-and-platform-status).
+Instrumented ARM64 macOS packages verified UI scaling, restart persistence, editing and preview interactions, and the Open flow with simulated input and dialog responses. Intel Rust tests ran under Rosetta. Native Intel, Windows, Linux, and the macOS 14 support floor still need clean-machine acceptance checks. Physical shortcut delivery, native picker and discard confirmation, real WKWebView CJK composition, and physical dragging at increased scale still need direct testing. See the [platform status](docs/tauri-milestone-3.md#packaging-and-platform-status).
 
-See [third-party notices](THIRD-PARTY-NOTICES.md) and the [v0.1.0 experimental beta notes](docs/releases/0.1.0.md).
+See [third-party notices](THIRD-PARTY-NOTICES.md) and the [v0.1.1 experimental beta notes](docs/releases/0.1.1.md).
 
 ## License
 

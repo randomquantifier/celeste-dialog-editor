@@ -22,11 +22,16 @@ export function WidgetEditor({selection, library, references, close}: {
   useLayoutEffect(() => {
     const target = panel.current;
     if (!target) return;
-    const rect = anchor.getBoundingClientRect();
-    target.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - target.offsetWidth - 8)) + 'px';
-    target.style.top = (rect.bottom + target.offsetHeight + 12 < window.innerHeight
-      ? rect.bottom + 6 : Math.max(8, rect.top - target.offsetHeight - 6)) + 'px';
+    const position = () => {
+      const rect = anchor.getBoundingClientRect();
+      target.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - target.offsetWidth - 8)) + 'px';
+      target.style.top = (rect.bottom + target.offsetHeight + 12 < window.innerHeight
+        ? rect.bottom + 6 : Math.max(8, rect.top - target.offsetHeight - 6)) + 'px';
+    };
+    position();
     target.querySelector<HTMLElement>('input, select, button')?.focus();
+    window.addEventListener('resize', position);
+    return () => window.removeEventListener('resize', position);
   }, [anchor]);
   useEffect(() => {
     if (!panel.current) return;
