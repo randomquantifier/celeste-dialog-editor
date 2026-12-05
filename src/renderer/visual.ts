@@ -1,7 +1,7 @@
 import {createCommandIcon, iconForCommand} from './command-icons.tsx';
 import {commandLabel, interfaceLanguage, t} from './language.ts';
 import {isolateHistory} from '@codemirror/commands';
-import {StateEffect, StateField, Transaction, Text} from '@codemirror/state';
+import {EditorSelection, StateEffect, StateField, Transaction, Text} from '@codemirror/state';
 import {Decoration, EditorView, layer, RectangleMarker, WidgetType} from '@codemirror/view';
 import type {DecorationSet} from '@codemirror/view';
 import {analyzeDocument} from './format.ts';
@@ -169,6 +169,22 @@ class PageWidget extends WidgetType {
     const block = doc.createElement('div');
     block.className = 'visual-page-block' + (!this.header.page ? ' first' : '');
     if (this.header.page > 0) {
+      // This strip is painted as the preceding card's footer, but the
+      // block widget itself sits at the start of this page in CodeMirror.
+      const footer = block.appendChild(doc.createElement('div'));
+      footer.className = 'visual-page-footer';
+      footer.setAttribute('aria-hidden', 'true');
+      footer.addEventListener('mousedown', event => {
+        if (event.button !== 0 || view.composing || view.compositionStarted) return;
+        event.preventDefault();
+        const at = this.header.at;
+        const selection = event.shiftKey
+          ? EditorSelection.range(view.state.selection.main.anchor, at, undefined, undefined, -1)
+          : EditorSelection.cursor(at, -1);
+        view.focus();
+        view.dispatch({selection: EditorSelection.create([selection]), userEvent: 'select.pointer'});
+        this.actions.previewPage(this.header.page - 1);
+      });
       const gap = block.appendChild(doc.createElement('div'));
       gap.className = 'visual-page-gap';
       const insert = gap.appendChild(doc.createElement('button'));
@@ -210,7 +226,11 @@ function pageCards(view: EditorView, layout: Layout) {
   const gap = parseFloat(style.getPropertyValue('--page-gap'));
   const padding = parseFloat(style.getPropertyValue('--page-padding'));
   const top = view.documentTop - origin.top;
+  const mounted = new Map(Array.from(view.contentDOM.querySelectorAll<HTMLElement>('.visual-page-header'),
+    header => [Number(header.dataset.page) - 1, header] as const));
   const starts = layout.headers.map(header => {
+    const element = mounted.get(header.page);
+    if (element) return element.getBoundingClientRect().top - origin.top;
     const line = view.lineBlockAt(header.at);
     const blocks = typeof line.type === 'number' ? [line] : line.type;
     const marker = blocks.find(block => block.widget instanceof PageWidget && block.widget.header.page === header.page);
@@ -218,7 +238,10 @@ function pageCards(view: EditorView, layout: Layout) {
   });
   return layout.headers.flatMap((header, index) => {
     const start = starts[index];
-    const end = index + 1 < starts.length ? starts[index + 1] - gap
+    const nextHeader = layout.headers[index + 1];
+    const nextGap = nextHeader && mounted.get(nextHeader.page)?.parentElement?.querySelector('.visual-page-gap');
+    const end = nextGap ? nextGap.getBoundingClientRect().top - origin.top
+      : nextHeader ? starts[index + 1] - gap
       : top + view.contentHeight - view.documentPadding.top - view.documentPadding.bottom + padding;
     if (end <= start) return [];
     return [new RectangleMarker('visual-page-card' + (header.page === layout.active ? ' current' : ''),

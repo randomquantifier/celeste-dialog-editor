@@ -283,6 +283,18 @@ try {
       return {anchor, head, selected: state.sliceDoc(from, to), source: state.doc.toString()};
     })()`);
   }
+  async function clickFirstCardFooter() {
+    await evaluate("document.querySelector('.visual-page-block:not(.first)').scrollIntoView({block:'nearest'})");
+    const point = await evaluate(`(() => {
+      const card = document.querySelector('.visual-page-card').getBoundingClientRect();
+      const block = document.querySelector('.visual-page-block:not(.first)').getBoundingClientRect();
+      const x = (card.left + card.right) / 2, y = (card.bottom + block.top) / 2;
+      if (y <= block.top || y >= card.bottom) throw new Error('Card footer has no visible height');
+      return {x, y};
+    })()`);
+    await clickPoint(point);
+    await until("document.querySelector('.visual-page-header[data-page=\"1\"]')?.getAttribute('aria-current') === 'true' && / · 1 \\/ /.test(document.querySelector('.panel-meta').textContent)");
+  }
   await selectText(0, 'Updated');
   await key('b','KeyB',modKey,66);
   await until("document.querySelector('.cm-content').innerText.includes('{!}Updated{/!}')");
@@ -297,6 +309,31 @@ try {
   assert.equal(await evaluate("document.querySelectorAll('.cm-lineNumbers').length"), 0);
   await pointer('.visual-page-header[data-page="2"]');
   await until(`document.querySelector('.visual-page-header[data-page="2"]')?.getAttribute('aria-current') === 'true'`);
+  await clickFirstCardFooter();
+  assert.equal((await editorState()).head, (await editorState()).source.indexOf('Second page'));
+  const defaultWidth = await evaluate('innerWidth');
+  for (const [shortcut, width] of [['-', defaultWidth / .9], ['+', defaultWidth], ['+', defaultWidth / 1.1]]) {
+    await key(shortcut, shortcut === '-' ? 'Minus' : 'Equal', modKey, shortcut === '-' ? 189 : 187);
+    await until(`Math.abs(innerWidth - ${width}) < 3`);
+    await clickPoint(await textPoint('Second page', 3));
+    assert.equal((await editorState()).head, (await editorState()).source.indexOf('Second page') + 3);
+    await dragText(await textPoint('Second page', 2), await textPoint('Second page', 6));
+    assert.equal((await editorState()).selected, 'cond');
+    await until("document.querySelector('.visual-page-header[data-page=\"2\"]').hasAttribute('aria-current')");
+    await clickFirstCardFooter();
+    assert.equal((await editorState()).head, (await editorState()).source.indexOf('Second page'));
+  }
+  await key('0', 'Digit0', modKey, 48);
+  await until(`innerWidth === ${defaultWidth}`);
+  for (const dpr of [1, 1.25, 2]) {
+    await call('Emulation.setDeviceMetricsOverride', {width:1000, height:810, deviceScaleFactor:dpr, mobile:false});
+    await until(`devicePixelRatio === ${dpr}`);
+    await pointer('.visual-page-header[data-page="2"]');
+    await until("document.querySelector('.visual-page-header[data-page=\"2\"]').hasAttribute('aria-current')");
+    await clickFirstCardFooter();
+  }
+  await call('Emulation.clearDeviceMetricsOverride');
+  await until(`innerWidth === ${defaultWidth}`);
   await pointer('.visual-page-header[data-page="1"]');
   await until(`document.querySelector('.visual-page-header[data-page="1"]')?.getAttribute('aria-current') === 'true'`);
   await selectText(0, 'Second page');
@@ -426,6 +463,8 @@ try {
   await until(`Boolean(document.querySelector('button[aria-label="Select or move 1 s"]'))`);
   await key('z','KeyZ',modKey,90);
 
+  await key('+', 'Equal', modKey, 187);
+  await until(`Math.abs(innerWidth - ${defaultWidth / 1.1}) < 3`);
   const from = await at(waitGrip);
   const destination = () => evaluate(`(() => {
     const view = document.querySelector('.cm-content');
@@ -445,6 +484,8 @@ try {
   await call('Input.dispatchMouseEvent', {type:'mouseMoved',...to,button:'left',buttons:1});
   await until("Boolean(document.querySelector('.command-drop-indicator:not([hidden])'))");
   await call('Input.dispatchMouseEvent', {type:'mouseReleased',...to,button:'left',clickCount:1});
+  await key('0', 'Digit0', modKey, 48);
+  await until(`innerWidth === ${defaultWidth}`);
   await button('Source');
   const rawSource = () => evaluate("document.querySelector('.cm-content').innerText");
   const moved = await rawSource();
@@ -564,6 +605,10 @@ try {
   await choose('Add attribute', 'wave');
   await until("document.querySelector('.visual-size.visual-wave')?.textContent === 'bravo'");
   assert.match((await editorState()).source, /Alpha \{~\}bravo\{\/~\} charlie/);
+  // Use the wrapped, chip-bearing card after a formatting edit changed its layout.
+  await pointer('.visual-page-header[data-page="2"]');
+  await until("document.querySelector('.visual-page-header[data-page=\"2\"]').hasAttribute('aria-current')");
+  await clickFirstCardFooter();
   const longRun = ".visual-wave:not(.visual-size)";
   await evaluate(`document.querySelector(${JSON.stringify(longRun)}).scrollIntoView({block:'center'})`);
   await until(`document.querySelector(${JSON.stringify(longRun)}).getClientRects().length > 2`);

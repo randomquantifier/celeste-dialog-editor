@@ -252,6 +252,7 @@ h1, h2 { margin: 0; }
 .visual-card-layer { pointer-events: none; }
 .visual-page-card { border: 1px solid var(--line); border-radius: var(--page-radius); background: var(--card); }
 .visual-page-card.current { border-color: var(--emphasis-line); background: var(--active-card); }
+.visual-page-footer { position: absolute; inset: 0 calc(-1 * var(--page-padding)) auto; height: var(--page-padding); cursor: text; }
 .visual-page-gap { position: absolute; inset: var(--page-padding) 0 auto; height: var(--page-gap); display: grid; place-items: center; }
 .visual-page-insert { width: 44px; height: min(var(--page-gap), 20px); padding: 0; opacity: 0;
   border: 0; border-radius: 4px; color: var(--secondary); background: transparent; font: 1rem/1 system-ui; }
