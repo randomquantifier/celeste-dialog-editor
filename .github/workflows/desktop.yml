@@ -43,6 +43,10 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run build:tauri
+      - name: Generate bundled third-party notices
+        env:
+          RUSTUP_TOOLCHAIN: "1.95.0"
+        run: node scripts/bundle-notices.mjs ${{ matrix.target }}
       - run: cargo +1.95.0 fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo +1.95.0 test --locked --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }}
       - name: Build experimental package
