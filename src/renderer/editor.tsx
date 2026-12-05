@@ -4,6 +4,7 @@ import {t} from './language.ts';
 import {defaultKeymap, history, historyField, historyKeymap, isolateHistory} from '@codemirror/commands';
 import {Compartment, EditorState, Prec, Transaction} from '@codemirror/state';
 import {Decoration, EditorView, keymap, lineNumbers, MatchDecorator, ViewPlugin} from '@codemirror/view';
+import type {ViewUpdate} from '@codemirror/view';
 import {useLayoutEffect, useRef} from 'react';
 import type {RefObject} from 'react';
 import type {LanguageSession} from './session.ts';
@@ -103,17 +104,18 @@ export function insertCommand(view: EditorView, source: string) {
 }
 
 export function EditorPane({session, id, viewRef, onChange, onError, language, active, mode,
-  shortcuts, choices, uiLocale, onActivate, onSelection, onCreate, headers, activePage, onPage, onVisualEdit}: {
+  shortcuts, choices, uiLocale, onActivate, onSelection, onCreate, headers, activePage, onPage, onVisualEdit, onDiagnosticUpdate}: {
   session?: LanguageSession; id: string; viewRef: RefObject<EditorView | null>;
   onChange: (dirtyChanged: boolean) => void; onError: (message: string) => void;
   language: string; active: boolean; mode: 'source' | 'visual'; shortcuts: Shortcuts;
   choices: FormatChoices; uiLocale: UiLanguage; onActivate: () => void; onSelection: (view?: EditorView, mounted?: boolean) => void; onCreate: () => void;
   headers?: PageHeader[]; activePage: number; onPage: (page: number) => void;
   onVisualEdit: (edit: VisualEdit, anchor: HTMLElement, view: EditorView) => void;
+  onDiagnosticUpdate?: (update: ViewUpdate) => void;
 }) {
   const parent = useRef<HTMLDivElement>(null);
-  const latest = useRef({onChange, onError, onSelection, choices, onPage, onVisualEdit});
-  latest.current = {onChange, onError, onSelection, choices, onPage, onVisualEdit};
+  const latest = useRef({onChange, onError, onSelection, choices, onPage, onVisualEdit, onDiagnosticUpdate});
+  latest.current = {onChange, onError, onSelection, choices, onPage, onVisualEdit, onDiagnosticUpdate};
   const languageAttributes = useRef(new Compartment());
   const presentation = useRef(new Compartment());
   const shortcutKeys = useRef(new Compartment());
@@ -151,6 +153,7 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
       presentation.current.of(initial.current.mode === 'visual' ? visual.current! : [lineNumbers(), highlighting]),
       shortcutKeys.current.of(bindings(initial.current.shortcuts)),
       EditorView.updateListener.of(update => {
+        latest.current.onDiagnosticUpdate?.(update);
         if (update.selectionSet || update.docChanged) latest.current.onSelection(update.selectionSet && !update.docChanged ? update.view : undefined);
       }),
     ]};

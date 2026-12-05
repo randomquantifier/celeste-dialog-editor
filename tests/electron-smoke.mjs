@@ -311,6 +311,36 @@ try {
   await until(`document.querySelector('.visual-page-header[data-page="2"]')?.getAttribute('aria-current') === 'true'`);
   await clickFirstCardFooter();
   assert.equal((await editorState()).head, (await editorState()).source.indexOf('Second page'));
+  const diagnosticPanel = () => evaluate(`(() => {
+    const details = [...document.querySelectorAll('.settings details')]
+      .find(element => element.querySelector('summary')?.textContent === 'Visual click diagnostics');
+    details.open = true;
+    const toggle = details.querySelector('input[type="checkbox"]');
+    return {enabled: toggle.checked, hasReport: !!details.querySelector('textarea')};
+  })()`);
+  await key(',', 'Comma', modKey, 188);
+  await until("Boolean(document.querySelector('.settings[open]'))");
+  assert.deepEqual(await diagnosticPanel(), {enabled: false, hasReport: false});
+  await evaluate("document.querySelector('.settings details[open] input[type=checkbox]').click()");
+  await button('Close settings');
+  await clickPoint(await textPoint('Second page', 3));
+  await wait(300);
+  await clickFirstCardFooter();
+  await wait(300);
+  await key(',', 'Comma', modKey, 188);
+  await until("Boolean(document.querySelector('.settings[open]'))");
+  assert.deepEqual(await diagnosticPanel(), {enabled: true, hasReport: true});
+  const reportText = await evaluate('document.querySelector(\'[aria-label="Visual click report"]\').value');
+  const report = JSON.parse(reportText);
+  assert.equal(report.clicks.length, 2);
+  assert.ok(report.clicks.every(click => click.before.uiScale === 100 && click.resolvedAfter.codeMirror));
+  assert.equal(report.clicks[0].after.previewPage, 2);
+  assert.equal(report.clicks[1].after.previewPage, 1);
+  assert.ok(report.clicks[0].stages.some(stage => stage.kind === 'sourceMapping'));
+  assert.doesNotMatch(reportText, /Second page|MOD_FIRST|English\.txt|file:\/\//);
+  assert.ok(!reportText.includes(root) && !reportText.includes(content));
+  await evaluate("document.querySelector('.settings details[open] input[type=checkbox]').click()");
+  await button('Close settings');
   const defaultWidth = await evaluate('innerWidth');
   for (const [shortcut, width] of [['-', defaultWidth / .9], ['+', defaultWidth], ['+', defaultWidth / 1.1]]) {
     await key(shortcut, shortcut === '-' ? 'Minus' : 'Equal', modKey, shortcut === '-' ? 189 : 187);

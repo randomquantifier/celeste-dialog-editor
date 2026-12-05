@@ -34,6 +34,7 @@ import {LanguageSession, validateNewId} from './session.ts';
 import {cleanError, Icon, ProjectSettings, Separator} from './ui.tsx';
 import {rowTop, useVirtualRows} from './virtual-rows.ts';
 import {recordTiming} from '../core/performance.ts';
+import {useVisualDiagnostics} from './visual-diagnostics.tsx';
 import './styles.css';
 
 declare global { interface Window {editor: EditorBridge} }
@@ -112,6 +113,8 @@ function App() {
     secondView.current?.requestMeasure();
   }, [theme]);
   const views = [firstView, secondView] as const;
+  const visualDiagnostics = useVisualDiagnostics(views, mode, {uiScale, activePane: active + 1,
+    previewPage: shownPage + 1, requestedPage: pageRequest && pageRequest.page + 1});
   const sessionMap = useRef(new Map<string, LanguageSession>());
   const languageRequest = useRef([0, 0]);
   const activeProject = useRef<string | undefined>(undefined);
@@ -170,6 +173,8 @@ function App() {
   function goToPage(slot: Slot, page: number) {
     const target = sessions[slot];
     if (!target) return;
+    const view = views[slot].current;
+    if (visualDiagnostics.enabled && view) visualDiagnostics.note(view, {kind: 'pageRequest', page: page + 1});
     setActive(slot);
     setPageRequest({session: target, id: entryId, page});
   }
@@ -181,9 +186,20 @@ function App() {
     const layout = layouts.find(item => item.session === target && item.snapshot === target?.document && item.id === entryId);
     if (mode !== 'visual' || !editor?.hasFocus || !target || !layout || !target.document.getEntry(entryId)) return;
     const projection = target.projection(entryId);
-    const offset = projection.from + projection.offsets[editor.state.selection.main.head];
+    const {head, assoc} = editor.state.selection.main;
+    const offset = projection.from + projection.offsets[head];
     const position = positionAtSource(layout.score, target.document.sourceId, offset);
-    if (position && (slot !== active || position.page !== shownPage)) goToPage(slot, position.page);
+    const willRequestPage = !!position && (slot !== active || position.page !== shownPage);
+    if (visualDiagnostics.enabled) {
+      const boundary = position && layout.score.pages[position.page]?.boundary;
+      visualDiagnostics.note(editor, {kind: 'sourceMapping', head, assoc,
+        mappedPage: position ? position.page + 1 : null, willRequestPage,
+        mappedGlyph: position?.glyph !== undefined,
+        mappedBoundary: boundary && boundary.origin === position?.origin ? boundary.kind : undefined,
+        insideSourceSpan: !!position && [position.origin.source, ...position.origin.via.map(step => step.source)]
+          .some(span => span.sourceId === target.document.sourceId && span.from <= offset && offset < span.to)});
+    }
+    if (position && willRequestPage) goToPage(slot, position.page);
   }
 
   function redraw() {refresh(count => count + 1);}
@@ -875,6 +891,7 @@ function App() {
               mode={mode} uiLocale={language} shortcuts={shortcuts} choices={choices} active={active === slot} onActivate={() => setActive(slot)}
               onChange={changed} onSelection={(editor, mounted) => editorSelection(slot, editor, mounted)} headers={headers[slot]}
               activePage={active === slot ? shownPage : -1} onPage={page => goToPage(slot, page)}
+              onDiagnosticUpdate={visualDiagnostics.enabled ? visualDiagnostics.update : undefined}
               onVisualEdit={(edit, anchor, view) => {setActive(slot); setWidgetEdit({edit, anchor, view});}} onError={text => status(text, true)} onCreate={() => create(entryId, slot)} />)}
         </div>
       </section>
@@ -891,6 +908,7 @@ function App() {
       uiLocale={language} onLanguage={changeLanguage} languageError={languageError}
       error={settingsError} appearance={appearance} onAppearance={changeAppearance} appearanceError={appearanceError}
       uiScale={uiScale} onUiScale={changeUiScale} scaleError={scaleError}
+      visualDiagnostics={visualDiagnostics}
       dependencyWarnings={project?.dependencyWarnings} discoveryLog={project?.discoveryLog} onClose={() => setSettingsOpen(false)} onApply={apply} />}
   </div>;
 }

@@ -9,6 +9,8 @@ import type {Preferences, ProjectPaths} from '../shared.ts';
 import {defaultShortcuts, effectLabels, effects} from './format.ts';
 import type {Shortcuts} from './format.ts';
 import type {PreviewContext} from '../core/dialogue.ts';
+import {VisualDiagnosticsSettings} from './visual-diagnostics.tsx';
+import type {ComponentProps} from 'react';
 
 const icons = {
   app: '◆', preview: '▣', settings: '⚙', save: '↓', search: '⌕', locate: '◎', add: '+',
@@ -47,12 +49,13 @@ export function Separator({axis, value, onChange}: {axis: 'x' | 'y'; value: numb
     }} onPointerMove={move} onDoubleClick={() => onChange(axis === 'x' ? 0.42 : 0.48)} onKeyDown={key} />;
 }
 
-export function ProjectSettings({paths, preferences, context, busy, error, dependencyWarnings, discoveryLog, appearance, onAppearance, appearanceError, uiScale, onUiScale, scaleError, uiLocale, onLanguage, languageError, onClose, onApply}: {
+export function ProjectSettings({paths, preferences, context, busy, error, dependencyWarnings, discoveryLog, appearance, onAppearance, appearanceError, uiScale, onUiScale, scaleError, uiLocale, onLanguage, languageError, visualDiagnostics, onClose, onApply}: {
   paths?: ProjectPaths; preferences: Preferences; context: PreviewContext; busy: boolean; error: string;
   dependencyWarnings?: string[]; discoveryLog?: string[];
   appearance: Appearance; onAppearance: (value: Appearance) => void; appearanceError: string;
   uiScale: UiScale; onUiScale: (scale: UiScale) => void; scaleError: string;
   uiLocale: UiLanguage; onLanguage: (language: UiLanguage) => void; languageError: string;
+  visualDiagnostics: ComponentProps<typeof VisualDiagnosticsSettings>;
   onClose: () => void; onApply: (paths: ProjectPaths, context: PreviewContext, shortcuts: Shortcuts) => Promise<void>;
 }) {
   const [draft, setDraft] = useState<ProjectPaths>(paths ?? {content: preferences.contentPath ?? preferences.recent[0]?.content ?? '', mod: ''});
@@ -142,6 +145,7 @@ export function ProjectSettings({paths, preferences, context, busy, error, depen
           </label>)}</div>
           <button type="button" className="button small" onClick={() => setShortcuts(defaultShortcuts)}>{t("Restore defaults")}</button>
         </details>
+        <VisualDiagnosticsSettings {...visualDiagnostics} />
         {(pickerError || error) && <div role="alert" className="error-box">{diagnostic(pickerError || error)}</div>}
       </div>
       <div className="dialog-actions"><button type="button" className="button" disabled={busy || picking} onClick={onClose}>{t("Cancel")}</button>
