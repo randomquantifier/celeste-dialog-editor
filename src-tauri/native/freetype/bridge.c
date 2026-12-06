@@ -16,7 +16,12 @@ enum { CD_UNSUPPORTED_FACE = -1, CD_INVALID_BITMAP = -2, CD_LIMIT = -3 };
 enum { NATIVE_MEMORY_LIMIT = 64 * 1024 * 1024, MASK_SIDE_LIMIT = 4096 };
 
 typedef union {
+#if defined(_MSC_VER)
+    /* Keep the payload aligned to the 16-byte Windows x64 CRT allocation boundary. */
+    __declspec(align(16)) size_t alignment;
+#else
     max_align_t alignment;
+#endif
     size_t size;
 } Allocation;
 
