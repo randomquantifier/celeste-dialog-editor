@@ -10,9 +10,9 @@ Use the matching package from this repository's Releases page once a beta is pub
 
 | System | Package | Installation and runtime |
 | --- | --- | --- |
-| macOS 14 or later | `Celeste-Dialogue-Editor-0.1.3-mac-arm64.dmg` for Apple Silicon or `-mac-x64.dmg` for Intel | Open the DMG and copy **Celeste Dialogue Editor** to your chosen location. macOS supplies WKWebView. |
-| Windows x64 | `Celeste-Dialogue-Editor-0.1.3-windows-x64.exe` | Run the NSIS installer. It can download the Evergreen WebView2 Runtime if missing, which requires internet access. |
-| Linux x64 | `Celeste-Dialogue-Editor-0.1.3-linux-x64.deb` or `-linux-x64.AppImage` | The Debian package installs with `sudo apt install ./<package>.deb` and uses WebKitGTK 4.1. Make the AppImage executable and launch it. It may require FUSE 2. Builds target Ubuntu 24.04, so older distributions may lack compatible system libraries. |
+| macOS 14 or later | `Celeste-Dialogue-Editor-0.1.4-mac-arm64.dmg` for Apple Silicon or `-mac-x64.dmg` for Intel | Open the DMG and copy **Celeste Dialogue Editor** to your chosen location. macOS supplies WKWebView. |
+| Windows x64 | `Celeste-Dialogue-Editor-0.1.4-windows-x64.exe` | Run the NSIS installer. It can download the Evergreen WebView2 Runtime if missing, which requires internet access. |
+| Linux x64 | `Celeste-Dialogue-Editor-0.1.4-linux-x64.deb` or `-linux-x64.AppImage` | The Debian package installs with `sudo apt install ./<package>.deb` and uses WebKitGTK 4.1. Make the AppImage executable and launch it. It may require FUSE 2. Builds target Ubuntu 24.04, so older distributions may lack compatible system libraries. |
 
 The macOS packages are ad-hoc signed and lack Apple notarization. If Gatekeeper blocks a verified download, use the per-app **Open Anyway** option in **System Settings → Privacy & Security** where available. Windows beta installers are unsigned and may trigger SmartScreen or be blocked by organizational policy. Keep those protections enabled. [Apple installation guidance](https://support.apple.com/en-us/102445) · [Windows installer and WebView2](https://v2.tauri.app/distribute/windows-installer/) · [Linux AppImage requirements](https://v2.tauri.app/distribute/appimage/) · [AppImage FUSE troubleshooting](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)
 
@@ -139,7 +139,7 @@ The v0.1.3 features passed manual acceptance in macOS ARM64 review builds. The p
 
 For caret and preview troubleshooting, enable **File → Settings → Visual click diagnostics**. Capture is off by default.
 
-See [third-party notices](THIRD-PARTY-NOTICES.md) and the [v0.1.3 experimental beta notes](docs/releases/0.1.3.md).
+See [third-party notices](THIRD-PARTY-NOTICES.md) and the [v0.1.4 experimental beta notes](docs/releases/0.1.4.md).
 
 ## 简体中文使用说明
 
@@ -152,7 +152,7 @@ See [third-party notices](THIRD-PARTY-NOTICES.md) and the [v0.1.3 experimental b
 - **对话 ID 列表**支持 **Cmd/Ctrl+T** 新建或重新聚焦输入框，**Enter** 添加，**Escape** 或 **取消** 关闭。用 **Cmd/Ctrl+点击** 切换选中状态，用 **Shift+点击** 选择连续范围。更改搜索、语言或项目会清除多选。右键可删除当前语言中选中的已编写条目。批量删除可一次撤销或重做，保存后才会写入文件。
 - **常用快捷键**包括 **Cmd/Ctrl+O** 打开，**Cmd/Ctrl+S** 保存，**Shift+Cmd/Ctrl+S** 保存全部，**F5** 重新加载，**Cmd/Ctrl+,** 打开设置。在 macOS 上无需先打开「文件」菜单。
 
-参阅 [v0.1.3 更新说明](docs/releases/0.1.3.md#简体中文)和[测试指南](docs/testing.md)。
+参阅 [v0.1.4 更新说明](docs/releases/0.1.4.md#简体中文)和[测试指南](docs/testing.md)。
 
 ## License
 
