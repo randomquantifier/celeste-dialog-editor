@@ -36,7 +36,7 @@ export function mapEntry(raw: string) {
 }
 
 export function validateNewId(id: string) {
-  if (!newDialogueIdPattern.test(id)) throw new Error('Use letters, digits and underscores. Start with a letter or underscore.');
+  if (!newDialogueIdPattern.test(id)) throw new Error('Use letters, digits and underscores.');
   if (isDialogueMetadata(id)) throw new Error('That dialogue ID already exists or is reserved.');
 }
 

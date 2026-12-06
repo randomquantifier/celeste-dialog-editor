@@ -480,3 +480,14 @@ input[type="range"], input[type="checkbox"] { accent-color: var(--accent); }
   .problem-address { max-width: 35%; }
   .problems-dock .statusbar { gap: 6px; }
 }
+
+.id-template-picker { width: min(420px, calc(100vw - 32px)); padding: 16px; }
+.id-template-picker h2 { margin: 0 0 12px; }
+.id-template-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.id-template-fields label, .id-template-preview { display: grid; gap: 4px; min-width: 0; }
+.id-template-fields label:nth-child(n+3) { grid-column: 1 / -1; }
+.id-template-fields :is(input, select), .id-template-preview input { width: 100%; min-width: 0; }
+.id-template-preview { margin: 12px 0; }
+.id-template-preview input { font-family: var(--mono); }
+.id-template-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.id-template-actions [role=status] { margin-right: auto; }

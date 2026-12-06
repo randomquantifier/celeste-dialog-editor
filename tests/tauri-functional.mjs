@@ -66,9 +66,12 @@ await withTestDirectory('celeste-tauri-functional-', async directory => {
   await mkdir(profile);
   const prefs = join(profile, 'editor-preferences.json');
   await Promise.all([
+    mkdir(join(mod, 'Maps', '2021FixtureCollab', '1-Spring'), {recursive: true}),
     writeFile(join(root, '.celeste-test-owned'), ''),
     writeFile(prefs, JSON.stringify({recent: [], context: {}, uiLanguage: 'en'})),
   ]);
+
+  await writeFile(join(mod, 'Maps', '2021FixtureCollab', '1-Spring', 'Entry.bin'), 'Synthetic map path fixture');
 
   await mkdir(targetDir, {recursive: true});
   const lock = join(targetDir, '.celeste-functional-lock');

@@ -18,6 +18,15 @@
     element.value = value;
     element.dispatchEvent(new Event('change', {bubbles: true}));
   };
+  const type = (element, value) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(element, value);
+    element.dispatchEvent(new Event('input', {bubbles: true}));
+  };
+  const templateButton = () => [...document.querySelectorAll('button')].find(button => button.textContent === 'ID Templates');
+  const picker = () => $('.id-template-picker[open]');
+  const templateField = label => [...picker().querySelectorAll('label')].find(item =>
+    item.firstChild.textContent === label)?.querySelector('input, select');
+  const templateAction = label => [...picker().querySelectorAll('button')].find(button => button.textContent === label);
   const history = key => {
     const event = new KeyboardEvent('keydown', {key, code: 'KeyZ', metaKey: true, shiftKey: key === 'Z',
       bubbles: true, cancelable: true});
@@ -83,6 +92,22 @@
       nativeKey('escape');
       await until(() => !$('.settings[open]'), 'Native Escape closes initial settings');
       check(!view(), 'Expected a workspace without a project');
+      templateButton().click();
+      await until(picker, 'Open templates without a project');
+      select(templateField('Naming'), 'custom');
+      type(templateField('Project prefix'), 'Fixture');
+      type(templateField('Scope'), 'mapper');
+      type(templateField('Local ID'), 'intro');
+      await until(() => templateField('Generated ID').value === 'Fixture_mapper_intro', 'Manual custom ID without a project');
+      check(templateAction('Use ID').disabled, 'Use ID requires an active dialogue file');
+      let copied;
+      // Exercise the copy action without mutating the user's system pasteboard.
+      Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: async id => {copied = id;}}});
+      templateAction('Copy ID').click();
+      await until(() => copied === 'Fixture_mapper_intro', 'Copy ID sends the generated ID to the clipboard API');
+      templateAction('Cancel').click();
+      await until(() => !picker(), 'Close templates');
+
       await nativeOpen('the initial workspace');
       await nativeSettings(null, 'the initial workspace');
       window.__celesteFunctionalResult = {ok: true, phase: 'AppKit key events in the initial workspace without a project or menu interaction'};
@@ -307,30 +332,68 @@
     [...document.querySelectorAll('.new-entry button')].find(button => button.textContent === 'Cancel').click();
     await until(() => !newIdField() && !dirty(), 'Visible Cancel leaves the document untouched');
     openEntry('FIRST');
-    nativeKey('new-id');
-    await until(newIdField, 'Open New ID before confirming');
-    typeId('EXP_TEMP');
+    templateButton().click();
+    await until(picker, 'Open templates in the standalone submission project');
+    select(templateField('Workflow'), '1');
+    await until(() => templateField('Map SID'), 'Submission SID input');
+    check([...picker().querySelectorAll('datalist option')].some(option => option.value === '2021FixtureCollab/1-Spring/Entry'),
+      'Map path suggestion works without Collab registration');
+    type(templateField('Map SID'), '2021FixtureCollab/1-Spring/Entry');
+    select(templateField('Template'), '1');
+    const generated = '2021FixtureCollab_1_Spring_Entry_collabcredits';
+    await until(() => templateField('Generated ID').value === generated, 'Changing templates preserves the map SID');
+    templateAction('Cancel').click();
+    await until(() => !picker(), 'Close the picker without losing its state');
+    templateButton().click();
+    await until(() => picker() && templateField('Generated ID').value === generated, 'Reopen with the previous workflow, template, and SID');
+    templateAction('Use ID').click();
+    await until(() => newIdField()?.value === generated && document.activeElement === newIdField(), 'Use ID fills and focuses New ID');
+    check(!row(generated) && !dirty(), 'Use ID waits for confirmation');
     nativeKey('enter');
-    await until(() => row('EXP_TEMP') && dirty() && !newIdField(), 'Enter creates a draft entry');
+    await until(() => row(generated) && dirty() && !newIdField(), 'Create digit-leading ID');
+    nativeKey('new-id');
+    await until(newIdField, 'Open New ID to check case-insensitive duplicates');
+    typeId(generated.toUpperCase());
+    nativeKey('enter');
+    await until(() => $('.statusbar').textContent.includes('already exists'), 'Reject the duplicate digit-leading ID');
+    nativeKey('escape');
+    await until(() => !newIdField(), 'Dismiss the duplicate draft');
+    contextRow(generated);
+    await until(() => menuAction('Rename'), 'Open rename for the digit-leading ID');
+    menuAction('Rename').click();
+    const rename = await until(() => $('.entry-rename input'), 'Rename form');
+    const renamed = '2021FixtureCollab_renamed';
+    type(rename, renamed);
+    rename.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+    await until(() => row(renamed) && !row(generated), 'Rename to another digit-leading ID');
     nativeKey('save');
-    await until(() => !dirty(), 'Save the added fixture entry');
-    contextRow('EXP_TEMP');
+    await until(() => !dirty(), 'Save the renamed fixture entry');
+    let reopened = false;
+    window.editor.readLanguage = async (...args) => {
+      const file = await readLanguage(...args);
+      reopened = new TextDecoder('utf-16le').decode(file.bytes).includes(renamed + '=');
+      return file;
+    };
+    nativeKey('reload');
+    await until(() => reopened && row(renamed) && !$('.toolbar-actions select').disabled, 'Reopen the saved digit-leading ID');
+    window.editor.readLanguage = readLanguage;
+    contextRow(renamed);
     await until(() => menuAction('Rename') && menuAction('Delete'), 'Single ID context actions');
     menuAction('Delete').click();
     await until(() => deleteButton('Delete') && $('.delete-entries').textContent.includes('1 authored entry from English'), 'Confirm active-language deletion');
     deleteButton('Cancel').click();
-    check(row('EXP_TEMP') && !dirty(), 'Cancel leaves the ID and saved state unchanged');
-    contextRow('EXP_TEMP');
+    check(row(renamed) && !dirty(), 'Cancel leaves the ID and saved state unchanged');
+    contextRow(renamed);
     await until(() => menuAction('Delete'), 'Open single-ID context menu again');
     menuAction('Delete').click();
     await until(() => deleteButton('Delete'), 'Show single deletion confirmation');
     deleteButton('Delete').click();
-    await until(() => !row('EXP_TEMP') && dirty(), 'Single deletion is unsaved and selects a neighbor');
+    await until(() => !row(renamed) && dirty(), 'Single deletion is unsaved and selects a neighbor');
     const onDisk = async () => new TextDecoder('utf-16le').decode((await window.editor.readLanguage(readProject, 'English.txt')).bytes);
-    check((await onDisk()).includes('EXP_TEMP='), 'Deleting did not write to disk');
+    check((await onDisk()).includes(renamed + '='), 'Deleting did not write to disk');
     nativeKey('save');
     await until(() => !dirty(), 'Save the deletion explicitly');
-    check(!(await onDisk()).includes('EXP_TEMP='), 'Saved deletion reopens from disk');
+    check(!(await onDisk()).includes(renamed + '='), 'Saved deletion reopens from disk');
 
     openEntry('FIRST');
     await until(() => row('FIRST').classList.contains('selected'), 'Anchor the modifier selection at FIRST');

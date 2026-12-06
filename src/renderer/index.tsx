@@ -30,6 +30,7 @@ import {WidgetEditor} from './widget-editor.tsx';
 import type {WidgetSelection} from './widget-editor.tsx';
 import type {PreviewLayout} from './preview.tsx';
 import {PreviewPane} from './preview.tsx';
+import {IdTemplatePicker} from './id-template-picker.tsx';
 import {LanguageSession, validateNewId} from './session.ts';
 import {cleanError, Icon, ProjectSettings, ReadOnlyDefinition, Separator} from './ui.tsx';
 import {rowTop, useVirtualRows} from './virtual-rows.ts';
@@ -1101,6 +1102,12 @@ function App() {
                   cancelRename();
                   focusEntry(entries.get(entryId.toLowerCase())!);
                 }}><Icon name="locate" /></button>
+              <IdTemplatePicker key={project?.paths.mod ?? ''} t={t} suggestions={project?.idTemplateSuggestions}
+                onUse={session && canEditFromMenu ? id => {
+                  openNewId();
+                  setNewId(id);
+                  requestAnimationFrame(() => newIdInput.current?.focus());
+                } : undefined} />
               <button ref={newIdButton} type="button" className="button small" disabled={!session || !canEditFromMenu}
                 aria-keyshortcuts={mac ? 'Meta+T' : 'Control+T'} title={t('New ID ({shortcut})', {shortcut: mac ? '⌘T' : 'Ctrl+T'})}
                 onClick={() => runFileAction('new-id')}><Icon name="add" /> {t("New ID")}</button>

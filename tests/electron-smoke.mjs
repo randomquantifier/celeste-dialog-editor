@@ -968,7 +968,7 @@ try {
   assert.ok(await nameSelected());
   await typeId('');
   await key('Enter','Enter',0,13);
-  await until("document.querySelector('.entry-rename-error')?.textContent.includes('Start with a letter')");
+  await until("document.querySelector('.entry-rename-error')?.textContent.includes('Use letters, digits and underscores')");
   await typeId('MOD_FIRST');
   await key('Enter','Enter',0,13);
   await until("document.querySelector('.entry-rename-error')?.textContent.includes('already exists')");

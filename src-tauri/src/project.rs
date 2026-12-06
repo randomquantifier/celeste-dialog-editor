@@ -37,6 +37,14 @@ pub struct ProjectInfo {
     pub manifest: Manifest,
     pub dependency_warnings: Vec<String>,
     pub discovery_log: Vec<String>,
+    pub id_template_suggestions: IdTemplateSuggestions,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdTemplateSuggestions {
+    map_paths: Vec<String>,
+    collab_id: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -307,6 +315,17 @@ impl Project {
             has_extension(p, &["fnt", "png"])
         })?;
         let resources = packs::discover(&paths.content, &paths.editable, &paths.extras)?;
+        let map_paths = index(&paths.editable, "Maps", true, |p| {
+            has_extension(p, &["bin"])
+        })
+        .unwrap_or_default()
+        .into_values()
+        .collect();
+        let collab_id = read(&paths.editable, "CollabUtils2CollabID.txt", 4096)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(|text| text.trim_start_matches('\u{feff}').trim().to_owned())
+            .filter(|text| !text.is_empty());
         let info = ProjectInfo {
             id: Uuid::new_v4().to_string(),
             paths,
@@ -322,6 +341,10 @@ impl Project {
             },
             dependency_warnings: resources.warnings,
             discovery_log: resources.log,
+            id_template_suggestions: IdTemplateSuggestions {
+                map_paths,
+                collab_id,
+            },
         };
         Ok(Self {
             info,

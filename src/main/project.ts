@@ -68,10 +68,21 @@ export async function openProject(paths: ProjectPaths) {
     entry.isFile() && /^everest\.ya?ml$/i.test(entry.name))) {
     throw new Error('Choose an unpacked mod folder containing everest.yaml or Dialog files.');
   }
-  const [vanillaDialogs, fonts, resources] = await Promise.all([
+  const [vanillaDialogs, fonts, resources, maps, collabId] = await Promise.all([
     indexFiles(content, 'Dialog', /\.txt$/i),
     indexFiles(content, 'Dialog/Fonts', /\.(?:fnt|png)$/i),
     discoverPacks(content, mod, paths.extras),
+    indexFiles(mod, 'Maps', /\.bin$/i, true).catch(() => new Map<string, string>()),
+    checkedFile(mod, 'CollabUtils2CollabID.txt').then(async path => {
+      const file = await open(path, 'r');
+      try {
+        const bytes = Buffer.alloc(4097);
+        const {bytesRead} = await file.read(bytes);
+        return bytesRead <= 4096 ? bytes.subarray(0, bytesRead).toString('utf8').replace(/^\uFEFF/, '').trim() : undefined;
+      } finally {
+        await file.close();
+      }
+    }).catch(() => undefined),
   ]);
   const info: ProjectInfo = {
     id: randomUUID(),
@@ -79,6 +90,7 @@ export async function openProject(paths: ProjectPaths) {
     languages: [...modDialogs.values()],
     dependencyWarnings: resources.warnings,
     discoveryLog: resources.discoveryLog,
+    idTemplateSuggestions: {mapPaths: [...maps.values()], collabId},
     manifest: {
       content: true, fonts: [...fonts.values()].filter(file => /\.fnt$/i.test(file)),
       layers: resources.layers.map(layer => {
