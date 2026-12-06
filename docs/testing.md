@@ -14,6 +14,8 @@ Native builds also require CMake 3.16 or newer and the target C compiler. `npm r
 
 ## Profiles and cleanup
 
+On Windows, use a short absolute `CARGO_TARGET_DIR` if MSBuild reports a FileTracker error in FreeType's CMake compiler probe. The desktop workflow uses a short Windows build directory for that reason.
+
 Electron tests pass a fresh `--user-data-dir`. The fixture includes a controlled `Mods` directory next to `Content`, so production discovery follows its normal rules without reaching a personal library. The smoke test uses a single disposable profile for its save and restart checks, and directs downloads into that profile's temporary directory tree.
 
 The Tauri runner builds a bundle with a separate identifier and the `functional-test` Cargo feature. It refuses to configure a production identifier and requires a marked disposable directory. All Tauri app directory APIs point to the temporary profile. WKWebView uses a nonpersistent store, and the test checks that a storage sentinel disappears on restart while generated preferences and dialogue saves persist. The native test build also rejects project paths outside its fixed generated fixture. Production builds omit the test feature and use the normal `npm run package` or Tauri release command.

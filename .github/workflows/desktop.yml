@@ -40,6 +40,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential cmake file libfuse2t64 libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev patchelf
       - name: Install Rust
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --target ${{ matrix.target }}
+      - name: Shorten Windows native build paths
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # MSBuild's FileTracker can exceed MAX_PATH in CMake's compiler probe.
+          $target = (Join-Path $env:RUNNER_TEMP 'cde').Replace('\', '/')
+          "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
       - run: npm ci
       - run: cmake --version
       - run: npm run check
@@ -80,7 +87,7 @@ jobs:
         run: |
           set -eu
           shopt -s nullglob
-          bundle="src-tauri/target/$TARGET/release/bundle"
+          bundle="${CARGO_TARGET_DIR:-src-tauri/target}/$TARGET/release/bundle"
           mkdir -p tauri-artifacts
           version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
           test "$version" = "$(node -p "require('./package.json').version")"
