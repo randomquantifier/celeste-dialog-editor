@@ -59,6 +59,7 @@ pub struct Manifest {
 struct Layer {
     label: String,
     fonts: Vec<String>,
+    gui_textures: Vec<String>,
     portraits: Vec<String>,
     portrait_xml: bool,
     portrait_definitions: Vec<String>,
@@ -71,6 +72,7 @@ pub struct LanguageHeader {
     source_id: String,
     vanilla_id: String,
     revision: String,
+    resource_revision: String,
     length: usize,
     vanilla_length: Option<usize>,
     dependencies: Vec<DependencyHeader>,
@@ -91,6 +93,29 @@ pub struct Project {
     vanilla: Index,
     fonts: Index,
     layers: Vec<Pack>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FontAssetStamp {
+    pub route: String,
+    pub digest: Option<String>,
+}
+
+pub(crate) fn is_font_asset(route: &str) -> bool {
+    route.len() <= 4096
+        && (route.starts_with("/fonts/")
+            || route.starts_with("/font-textures/")
+            || route == "/atlas/Gui.meta"
+            || route
+                .strip_prefix("/atlas/Gui")
+                .is_some_and(|name| name.ends_with(".data") && !name.contains('/'))
+            || route
+                .strip_prefix("/layers/")
+                .and_then(|name| name.split_once('/'))
+                .is_some_and(|(layer, name)| {
+                    layer.parse::<usize>().is_ok()
+                        && (name.starts_with("fonts/") || name.starts_with("gui/"))
+                }))
 }
 
 pub(crate) type Index = IndexMap<String, String>;
@@ -252,6 +277,105 @@ fn revision(bytes: &[u8]) -> String {
 }
 
 impl Project {
+    pub(crate) fn has_font_path(&self, path: &str) -> bool {
+        let path = path.to_lowercase();
+        path.strip_prefix("dialog/")
+            .is_some_and(|name| self.fonts.contains_key(name))
+            || self
+                .layers
+                .iter()
+                .any(|layer| layer.assets.contains_key(&path))
+    }
+
+    pub(crate) fn font_page_conflicts(&self, path: &str, page: &str) -> bool {
+        let path = path.to_lowercase();
+        let gui = format!("graphics/atlases/gui/{}", page.to_lowercase());
+        path.strip_prefix("dialog/")
+            .is_some_and(|name| self.fonts.contains_key(name))
+            || self
+                .layers
+                .iter()
+                .any(|layer| layer.assets.contains_key(&gui))
+            || self
+                .layers
+                .iter()
+                .rev()
+                .skip(1)
+                .any(|layer| layer.assets.contains_key(&path))
+    }
+
+    pub(crate) fn font_asset(&self, route: &str) -> Result<Option<Vec<u8>>> {
+        if !is_font_asset(route) {
+            return Err("Invalid bitmap font asset route.".into());
+        }
+        self.asset(route)
+    }
+
+    pub(crate) fn verify_font_snapshot(
+        &self,
+        stamps: &[FontAssetStamp],
+        language: Option<(&str, &str, &str)>,
+        new_pages: &[String],
+        cancelled: impl Fn() -> bool,
+    ) -> Result<()> {
+        let changed = || {
+            "Font or dialogue resources changed on disk. Refresh the project and try again."
+                .to_owned()
+        };
+        if stamps.len() > 4096 {
+            return Err("Too many bitmap font resources for one request.".into());
+        }
+        if cancelled() {
+            return Err(changed());
+        }
+        let refreshed = Self::open_selected(self.info.paths.clone()).map_err(|_| changed())?;
+        let font_assets = |key: &str| {
+            (key.starts_with("dialog/") && has_extension(key, &["fnt", "png"]))
+                || key.starts_with("graphics/atlases/gui/")
+        };
+        if self.fonts != refreshed.fonts
+            || self.layers.len() != refreshed.layers.len()
+            || self
+                .layers
+                .iter()
+                .zip(&refreshed.layers)
+                .enumerate()
+                .any(|(index, (a, b))| {
+                    let existing_asset = |key: &str| {
+                        font_assets(key)
+                            && (index + 1 != self.layers.len()
+                                || !new_pages.iter().any(|page| page == key))
+                    };
+                    a.path() != b.path()
+                        || !a
+                            .assets
+                            .iter()
+                            .filter(|(key, _)| existing_asset(key))
+                            .eq(b.assets.iter().filter(|(key, _)| existing_asset(key)))
+                })
+        {
+            return Err(changed());
+        }
+        if let Some((file, expected, resources)) = language {
+            let frame = refreshed.language(file).map_err(|_| changed())?;
+            let length = u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
+            let header: serde_json::Value =
+                serde_json::from_slice(&frame[4..4 + length]).map_err(|_| changed())?;
+            if header["revision"] != expected || header["resourceRevision"] != resources {
+                return Err(changed());
+            }
+        }
+        for stamp in stamps {
+            if cancelled() {
+                return Err(changed());
+            }
+            let bytes = refreshed.font_asset(&stamp.route).map_err(|_| changed())?;
+            if bytes.as_deref().map(revision) != stamp.digest {
+                return Err(changed());
+            }
+        }
+        Ok(())
+    }
     pub fn open_selected(paths: Paths) -> Result<Self> {
         for path in [&paths.content, &paths.editable] {
             if path.canonicalize().map_err(error)? != *path {
@@ -311,7 +435,7 @@ impl Project {
         let vanilla = index(&paths.content, "Dialog", false, |p| {
             has_extension(p, &["txt"])
         })?;
-        let fonts = index(&paths.content, "Dialog/Fonts", true, |p| {
+        let fonts = index(&paths.content, "Dialog", true, |p| {
             has_extension(p, &["fnt", "png"])
         })?;
         let resources = packs::discover(&paths.content, &paths.editable, &paths.extras)?;
@@ -406,10 +530,19 @@ impl Project {
                 Err(err) => notes.push(format!("{} · Cannot read {name} · {err}", layer.label)),
             }
         }
+        let mut resource_digest = Sha256::new();
+        resource_digest.update(
+            serde_json::to_vec(&(&base, &dependencies, &notes)).map_err(|err| err.to_string())?,
+        );
+        for payload in vanilla.iter().chain(payloads.iter()) {
+            resource_digest.update((payload.len() as u64).to_le_bytes());
+            resource_digest.update(payload);
+        }
         let header = LanguageHeader {
             source_id: format!("mod/Dialog/{name}"),
             vanilla_id: format!("vanilla/Dialog/{}", base.map_or(name, String::as_str)),
             revision: revision(&bytes),
+            resource_revision: format!("{:x}", resource_digest.finalize()),
             length: bytes.len(),
             vanilla_length: vanilla.as_ref().map(Vec::len),
             dependencies,
@@ -464,7 +597,15 @@ impl Project {
                 }
                 name.into()
             } else if let Some(name) = layer.strip_prefix("fonts/") {
-                format!("Dialog/Fonts/{name}")
+                if !has_extension(name, &["fnt"]) {
+                    return Ok(None);
+                }
+                format!("Dialog/{name}")
+            } else if let Some(name) = layer.strip_prefix("gui/") {
+                if name.contains('/') || !has_extension(name, &["png"]) {
+                    return Ok(None);
+                }
+                format!("Graphics/Atlases/Gui/{name}")
             } else if let Some(name) = layer.strip_prefix("portraits/") {
                 format!("Graphics/Atlases/Portraits/{name}")
             } else if let Some(name) = layer.strip_prefix("emoji/") {
@@ -475,11 +616,32 @@ impl Project {
             return pack.asset(&asset);
         } else if route == "portraits" {
             (&paths.content, "Graphics/Portraits.xml".into())
-        } else if let Some(name) = route.strip_prefix("fonts/") {
+        } else if let Some(name) = route
+            .strip_prefix("fonts/")
+            .filter(|name| has_extension(name, &["fnt"]))
+        {
             let Some(name) = self.fonts.get(&name.to_lowercase()) else {
                 return Ok(None);
             };
-            (&paths.content, format!("Dialog/Fonts/{name}"))
+            (&paths.content, format!("Dialog/{name}"))
+        } else if let Some(name) = route
+            .strip_prefix("font-textures/")
+            .filter(|name| has_extension(name, &["png"]))
+        {
+            let virtual_path = format!("Dialog/{name}");
+            let key = virtual_path.to_lowercase();
+            if let Some(pack) = self
+                .layers
+                .iter()
+                .rev()
+                .find(|pack| pack.assets.contains_key(&key))
+            {
+                return pack.asset(&virtual_path);
+            }
+            let Some(name) = self.fonts.get(&name.to_lowercase()) else {
+                return Ok(None);
+            };
+            (&paths.content, format!("Dialog/{name}"))
         } else if let Some(name) = route
             .strip_prefix("atlas/")
             .filter(|name| valid_atlas(name))
@@ -535,9 +697,13 @@ impl From<&Pack> for Layer {
         };
         Self {
             label: pack.label.clone(),
-            fonts: under("dialog/fonts/")
+            fonts: under("dialog/")
                 .into_iter()
                 .filter(|name| has_extension(name, &["fnt"]))
+                .collect(),
+            gui_textures: under("graphics/atlases/gui/")
+                .into_iter()
+                .filter(|name| !name.contains('/') && has_extension(name, &["png"]))
                 .collect(),
             portraits: under("graphics/atlases/portraits/"),
             portrait_xml: pack.assets.contains_key("graphics/portraits.xml"),
@@ -618,7 +784,9 @@ mod tests {
             Some(vec![0, 255])
         );
         assert_eq!(
-            project.asset("/layers/0/fonts/Custom%20Page.png").unwrap(),
+            project
+                .asset("/font-textures/Fonts/Custom%20Page.png")
+                .unwrap(),
             Some(vec![])
         );
         assert_eq!(project.asset("/atlas/Gui2.data").unwrap(), None);
@@ -671,9 +839,53 @@ mod tests {
         .unwrap();
         let project = Project::open(paths).unwrap();
         assert_eq!(
-            project.asset("/fonts/Atlases/custom.fnt").unwrap().unwrap(),
+            project
+                .asset("/fonts/Fonts/Atlases/custom.fnt")
+                .unwrap()
+                .unwrap(),
             b"nested font"
         );
+    }
+
+    #[test]
+    fn font_generation_snapshot_rejects_external_resource_changes() {
+        let (_root, paths) = fixture();
+        let authored = paths.editable.join("Dialog/English.txt");
+        let vanilla = paths.content.join("Dialog/english.txt");
+        let descriptor = paths.content.join("Dialog/Fonts/fixture.fnt");
+        fs::write(&authored, b"KEY=dialogue").unwrap();
+        fs::write(&descriptor, b"original font").unwrap();
+        let project = Project::open(paths).unwrap();
+        let frame = project.language("English.txt").unwrap();
+        let end = 4 + u32::from_le_bytes(frame[..4].try_into().unwrap()) as usize;
+        let header: serde_json::Value = serde_json::from_slice(&frame[4..end]).unwrap();
+        let language = Some((
+            "English.txt",
+            header["revision"].as_str().unwrap(),
+            header["resourceRevision"].as_str().unwrap(),
+        ));
+        let assets = [FontAssetStamp {
+            route: "/fonts/Fonts/fixture.fnt".into(),
+            digest: Some(revision(b"original font")),
+        }];
+        let verify = || project.verify_font_snapshot(&assets, language, &[], || false);
+        verify().unwrap();
+        assert!(project.has_font_path("Dialog/Fonts/FIXTURE.fnt"));
+
+        fs::write(&descriptor, b"different font").unwrap();
+        assert!(verify().is_err());
+        fs::write(&descriptor, b"original font").unwrap();
+
+        fs::write(&vanilla, b"VANILLA=updated").unwrap();
+        assert!(verify().is_err());
+        fs::write(&vanilla, b"VANILLA=base").unwrap();
+
+        fs::write(&authored, b"KEY=changed!").unwrap();
+        assert!(verify().is_err());
+        fs::write(&authored, b"KEY=dialogue").unwrap();
+
+        fs::write(descriptor.with_file_name("new.fnt"), b"new font").unwrap();
+        assert!(verify().is_err());
     }
 
     #[cfg(unix)]

@@ -1,10 +1,13 @@
 mod everest;
-mod filesystem;
+mod font_commands;
+mod font_generation;
+mod font_install;
 #[cfg(feature = "functional-test")]
 mod functional_test;
 mod packs;
 mod project;
 
+use celeste_dialog_tauri::{filesystem, font_sources::FontSources};
 use project::{Paths, Project, ProjectInfo, SAVE_LIMIT};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
@@ -763,6 +766,10 @@ fn main() {
             let editor = Editor::load(file);
             apply_branding(app.handle(), editor.chinese())?;
             app.manage(Mutex::new(editor));
+            app.manage(Arc::new(FontSources::new(
+                app.path().app_local_data_dir()?.join("font-outlines"),
+            )));
+            app.manage(font_generation::GenerationJobs::default());
             app.manage(ResourceJobs {
                 discover: tokio::sync::Semaphore::new(1),
                 read: tokio::sync::Semaphore::new(4),
@@ -775,6 +782,20 @@ fn main() {
             preferences,
             pick_directory,
             pick_resource,
+            font_commands::font_presets,
+            font_commands::start_font_download,
+            font_commands::font_download_status,
+            font_commands::cancel_font_download,
+            font_commands::pick_font_outline,
+            font_generation::read_font_asset,
+            font_generation::font_preset_for_target,
+            font_generation::start_font_generation,
+            font_generation::font_generation_status,
+            font_generation::discard_font_generation,
+            font_generation::read_staged_font_asset,
+            font_generation::export_staged_font_zip,
+            font_generation::review_font_install,
+            font_generation::install_staged_font,
             open_project,
             read_language,
             read_asset,

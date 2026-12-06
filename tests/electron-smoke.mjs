@@ -1463,7 +1463,7 @@ try {
       'French.txt': 'DIAGNOSTICS=Salut,ami ☂\n',
     }, ['FixtureDependency']);
     await addFixtureFont(join(content, '..', 'Mods', 'FixtureDependency'));
-    await addFixtureFont(glyphMod, {name: 'other-size', size: 32, text: '☂'});
+    await addFixtureFont(glyphMod, {name: 'other-size', file: 'other-size', size: 32, text: '☂'});
     await writeFile(join(profile, 'editor-preferences.json'), JSON.stringify({recent: [{content, mod: glyphMod}], context: {}}));
     const glyph = await launch('DIAGNOSTICS');
     const rows = `[...document.querySelectorAll('.problem-message')].map(row => row.textContent)`;

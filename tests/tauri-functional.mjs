@@ -3,8 +3,9 @@ import {spawn, execFileSync} from 'node:child_process';
 import {lstat, mkdir, readFile, realpath, rm, rmdir, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {addFixtureFont, createContent, createMod} from './support/fixtures.mjs';
+import {addFixtureFont, addFontCompatibilityFixture, addFontGeneratorFixture, addFontLabFixture, createContent, createMod} from './support/fixtures.mjs';
 import {processClosed, stopProcess, withTestDirectory} from './support/process.mjs';
+import {optionalCheck, readable} from './support/real-resources.mjs';
 
 if (process.platform !== 'darwin') {
   console.log('SKIP packaged Tauri functional test: macOS WKWebView is required');
@@ -29,8 +30,17 @@ async function run(root, phase = 'project') {
   const env = {...process.env, CELESTE_FUNCTIONAL_TEST_ROOT: root};
   delete env.CELESTE_FUNCTIONAL_TEST_RESTART;
   delete env.CELESTE_FUNCTIONAL_TEST_EMPTY;
+  delete env.CELESTE_FUNCTIONAL_TEST_FONTS;
+  delete env.CELESTE_FUNCTIONAL_TEST_FONT_LAB;
+  delete env.CELESTE_FUNCTIONAL_TEST_FONT_SOURCES;
+  delete env.CELESTE_FUNCTIONAL_TEST_FONT_GENERATOR;
+  delete env.CELESTE_FONT_LAB_RESULTS;
   if (phase === 'restart') env.CELESTE_FUNCTIONAL_TEST_RESTART = '1';
   if (phase === 'empty') env.CELESTE_FUNCTIONAL_TEST_EMPTY = '1';
+  if (phase === 'fonts') env.CELESTE_FUNCTIONAL_TEST_FONTS = '1';
+  if (phase === 'font-lab') env.CELESTE_FUNCTIONAL_TEST_FONT_LAB = '1';
+  if (phase === 'font-sources') env.CELESTE_FUNCTIONAL_TEST_FONT_SOURCES = '1';
+  if (phase === 'font-generator') env.CELESTE_FUNCTIONAL_TEST_FONT_GENERATOR = '1';
   const child = spawn(join(bundle, 'Contents/MacOS/celeste-dialog-tauri'), ['-ApplePersistenceIgnoreState', 'YES'],
     {cwd: root, env, stdio: ['ignore', 'pipe', 'pipe']});
   const closed = processClosed(child);
@@ -91,6 +101,31 @@ await withTestDirectory('celeste-tauri-functional-', async directory => {
       const identity = execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print CFBundleIdentifier', join(bundle, 'Contents/Info.plist')],
         {encoding: 'utf8'}).trim();
       assert.equal(identity, 'io.github.randomquantifier.celeste-dialog-functional-test');
+      await run(root, 'font-sources');
+      if (process.env.CELESTE_TAURI_FONT_SOURCES_ONLY === '1') return;
+      await addFontGeneratorFixture(content, dependency, mod);
+      const generatorFile = join(mod, 'Dialog/Generator.txt');
+      const originalGenerator = await readFile(generatorFile);
+      const generatorOutline = await readFile(join(repo, 'src-tauri/tests/fixtures/fontgen/fixture.otc'));
+      await writeFile(join(profile, 'font-generator.otc'), generatorOutline);
+      await writeFile(prefs, JSON.stringify({recent: [{content, mod}], context: {}, uiLanguage: 'en'}));
+      await run(root, 'font-generator');
+      assert.deepEqual(await readFile(generatorFile), originalGenerator);
+      const installed = await readFile(join(mod, 'Dialog/Fonts/chinese.fnt'), 'utf8');
+      assert.match(installed, /id="84"/);
+      assert.match(installed, /id="131072"/);
+      for (const [, page] of installed.matchAll(/file="([^"]+\.png)"/g)) {
+        const data = await readFile(join(mod, 'Dialog/Fonts', page));
+        assert.equal(data.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+      }
+      const zip = join(profile, 'generated-font.zip');
+      const entries = execFileSync('unzip', ['-Z1', zip], {encoding: 'utf8'}).trim().split('\n');
+      assert.equal(entries[0], 'Dialog/Fonts/chinese.fnt');
+      assert.match(entries[1], /^Dialog\/Fonts\/cde-font-[0-9a-f]+_00\.png$/);
+      assert.equal(entries.length, 2);
+      assert.match(execFileSync('unzip', ['-p', zip, entries[0]], {encoding: 'utf8'}), /id="131072"/);
+      if (process.env.CELESTE_TAURI_FONT_GENERATOR_ONLY === '1') return;
+      await writeFile(prefs, JSON.stringify({recent: [], context: {}, uiLanguage: 'en'}));
       await run(root, 'empty');
       await writeFile(prefs, JSON.stringify({recent: [{content, mod}], context: {}, uiLanguage: 'en'}));
       await run(root);
@@ -101,6 +136,22 @@ await withTestDirectory('celeste-tauri-functional-', async directory => {
       assert.equal(saved.uiLanguage, 'zh-CN');
       assert.deepEqual(saved.recent.map(({content, mod}) => [content, mod]), [[content, mod]]);
       await run(root, 'restart');
+      await addFontCompatibilityFixture(content, mod);
+      await writeFile(prefs, JSON.stringify({recent: [{content, mod}], context: {}, uiLanguage: 'en'}));
+      await run(root, 'fonts');
+      if (process.env.CELESTE_FONT_LAB_RESULTS) {
+        const results = resolve(process.env.CELESTE_FONT_LAB_RESULTS);
+        const available = await optionalCheck('font lab WKWebView', async () => {
+          await Promise.all(['base', 'round1', 'round2', 'otc-face-1'].map(folder =>
+            readable(join(results, folder, 'Dialog/Fonts/font-lab.fnt'))));
+          return true;
+        });
+        if (available) {
+          await addFontLabFixture(results, content, mod);
+          await writeFile(prefs, JSON.stringify({recent: [{content, mod}], context: {}, uiLanguage: 'en'}));
+          await run(root, 'font-lab');
+        }
+      }
     } finally {
       // Only this specific bundle, known absent before this test, is disposable.
       await rm(bundle, {recursive: true, force: true, maxRetries: 3});

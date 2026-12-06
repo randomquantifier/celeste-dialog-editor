@@ -37,6 +37,7 @@ import {rowTop, useVirtualRows} from './virtual-rows.ts';
 import {recordTiming} from '../core/performance.ts';
 import {useVisualDiagnostics} from './visual-diagnostics.tsx';
 import {ProblemsDock} from './problems.tsx';
+import {FontGenerator} from './font-generator.tsx';
 import {applyPunctuationFix, applySpacingFix} from './punctuation.ts';
 import {spacingWarnings} from '../core/ascii-spacing.ts';
 import {defaultTranslations, ruleEnabled} from '../core/diagnostics.ts';
@@ -177,6 +178,7 @@ function App() {
   const problemsRequest = useRef(0);
   const liveProblems = useMemo(() => [new EntryProblems(), new EntryProblems()] as const, []);
   const [problemsOpen, setProblemsOpen] = useState(false);
+  const [fontGeneratorOpen, setFontGeneratorOpen] = useState(false);
   const [problemTarget, setProblemTarget] = useState<{
     finding: TextFinding; fix: boolean; slot: Slot; session: LanguageSession; projectId: string;
   }>();
@@ -353,7 +355,7 @@ function App() {
     return selected;
   }
 
-  async function activate(paths: ProjectPaths, nextContext: PreviewContext, keepDrafts = false) {
+  async function activate(paths: ProjectPaths, nextContext: PreviewContext, keepDrafts = false, success = '') {
     cancelRename();
     const before = performance.now();
     const next = await window.editor.openProject(paths, nextContext);
@@ -376,7 +378,8 @@ function App() {
       dismissWidget();
       setContext(nextContext);
       setPreferences(await window.editor.preferences());
-      status(refreshed.some(result => result.status === 'rejected') ? 'Some dialogue resources could not be refreshed.' : '', refreshed.some(result => result.status === 'rejected'));
+      const partial = refreshed.some(result => result.status === 'rejected');
+      status(partial ? [success, 'Some dialogue resources could not be refreshed.'].filter(Boolean).join(' · ') : success, partial);
       return;
     }
     sessionMap.current = new Map();
@@ -463,11 +466,11 @@ function App() {
     });
   }
 
-  async function refreshResources() {
+  async function refreshResources(fontAdded = false) {
     if (!project || busy || saving) return;
     setBusy(true);
-    try {await activate(project.paths, context, true);}
-    catch (error) {status(cleanError(error), true);}
+    try {await activate(project.paths, context, true, fontAdded ? 'Font resources added to the current mod.' : '');}
+    catch (error) {status(fontAdded ? 'Font resources were added. Use Refresh Resources to reload them. · ' + cleanError(error) : cleanError(error), true);}
     finally {setBusy(false);}
   }
 
@@ -797,7 +800,7 @@ function App() {
           return;
         }
       }
-      if (settingsOpen || widgetEdit || document.querySelector('.command-picker[open]')) return;
+      if (settingsOpen || fontGeneratorOpen || widgetEdit || document.querySelector('.command-picker[open]')) return;
       if (adding && !entryMenu && key === 'escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -1007,7 +1010,7 @@ function App() {
     action();
   }
 
-  const available = !busy && !saving;
+  const available = !busy && !saving && !fontGeneratorOpen;
   const canEditFromMenu = available && !settingsOpen && !widgetEdit && !deletion && !definitionView;
   const storedRecents = useMemo(() => preferences.recent.map(paths => ({
     paths, id: 'recent-' + crypto.randomUUID(),
@@ -1242,12 +1245,16 @@ function App() {
       primary={languages[0]} secondary={languages[1]} active={filename} id={entryId}
       live={liveProblems} open={problemsOpen} setOpen={setProblemsOpen}
       settings={diagnosticSettings} translations={translations} coverage={fontCoverage?.projectId === project?.id ? fontCoverage?.lookup : undefined}
+      openFontGenerator={project && window.editor.fontSources ? () => setFontGeneratorOpen(true) : undefined}
       busy={busy || saving} navigate={(finding, fix, definition) => void openProblem(finding, fix, definition)}
       message={<span role="status" className={error ? 'status-error' : ''} title={diagnostic(message)}>{diagnostic(message) || filename || t('Local workspace')}</span>}
       unsaved={<span>{dirtyCount ? <><i className="dirty-dot" /> {dirtyCount === 1 ? t('1 unsaved file') : t('{count} unsaved files', {count: dirtyCount})}</> : t('No unsaved changes')}</span>} />
     {entryMenu && <EntryMenu x={entryMenu.x} y={entryMenu.y} count={entryMenu.ids.length}
       rename={entryMenu.ids.length === 1 ? () => beginRename(entryMenu.id) : undefined} remove={() => requestDeletion(entryMenu)}
       close={restore => {setEntryMenu(undefined); if (restore) focusEntry(entryMenu.id);}} />}
+    {fontGeneratorOpen && project && window.editor.fontSources && <FontGenerator key={project.id} project={project}
+      bridge={window.editor.fontSources} session={session} filename={filename} entry={entryId} close={() => setFontGeneratorOpen(false)}
+      installed={() => {setFontGeneratorOpen(false); void refreshResources(true);}} />}
     {deletion && <DeleteEntries language={label(deletion.file)} count={deletion.ids.length} skipped={deletion.skipped} inherited={deletion.inherited}
       cancel={() => {setDeletion(undefined); focusEntry(deletion.anchor);}} confirm={confirmDeletion} />}
     {widgetEdit && <WidgetEditor key={widgetEdit.edit.from}

@@ -1,0 +1,27 @@
+{
+  "japanese": {
+    "fit": "あいかきさしのを日月人上生力学見道文字心サハマン・、（A0",
+    "heldout": "えおくすてなにほ明子山川語時国帰高新カタナソツシッポー。！？「」B2",
+    "mixed": "山の上から見える。カタカナと文字を読む。"
+  },
+  "korean": {
+    "fit": "가나다라마바사아자한국어안녕먹읽집산길감받침하늘서봄오며해고그리.,A0",
+    "heldout": "차카타파글정중게임화껏값좋있없쌓눈겨울강밤새끝땅달별꿈빛여행!?B2",
+    "mixed": "안녕하세요! 게임도 하고 별빛도 봐요."
+  },
+  "russian": {
+    "fit": "АВГДЕИКЛНОПРСТУХавдеийклмнопрстухяё.,0?",
+    "heldout": "БЖЗМФЦЧШЩЪЫЬЭЮЯбгжзфцчшщъыьэю!2«»",
+    "mixed": "Съешь ещё этих мягких французских булок, да выпей чаю!"
+  },
+  "renogare64": {
+    "fit": "AVTojgrsHIMNOaefnçãéáàûÆ0.,?",
+    "heldout": "BYWQbmpqèÁkxyzñøÉÕúüŒ2!;—()",
+    "mixed": "Voilà! We’re going up to the café."
+  },
+  "renogare192": {
+    "fit": "AVTojgrsHIMNOaefnçãéáàûÆ0.,?",
+    "heldout": "BYWQbmpqèÁkxyzñøÉÕúüŒ2!;—()",
+    "mixed": "Voilà! We’re going up to the café."
+  }
+}

@@ -53,8 +53,12 @@ pub fn check_paths(preference_file: &Path, paths: &Paths) -> Result<()> {
 pub fn script() -> String {
     let restart = std::env::var_os("CELESTE_FUNCTIONAL_TEST_RESTART").is_some();
     let empty = std::env::var_os("CELESTE_FUNCTIONAL_TEST_EMPTY").is_some();
+    let fonts = std::env::var_os("CELESTE_FUNCTIONAL_TEST_FONTS").is_some();
+    let font_lab = std::env::var_os("CELESTE_FUNCTIONAL_TEST_FONT_LAB").is_some();
+    let font_sources = std::env::var_os("CELESTE_FUNCTIONAL_TEST_FONT_SOURCES").is_some();
+    let font_generator = std::env::var_os("CELESTE_FUNCTIONAL_TEST_FONT_GENERATOR").is_some();
     format!(
-        "window.__celesteTestRestart = {restart}; window.__celesteTestEmpty = {empty};\n{SCRIPT}"
+        "window.__celesteTestRestart = {restart}; window.__celesteTestEmpty = {empty}; window.__celesteTestFonts = {fonts}; window.__celesteTestFontLab = {font_lab}; window.__celesteTestFontSources = {font_sources}; window.__celesteTestFontGenerator = {font_generator};\n{SCRIPT}"
     )
 }
 

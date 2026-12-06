@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {compile, readFont, positionAtSource} from '../src/core/dialogue.ts';
+import {compile, readFont, readLanguage, positionAtSource, originAtGlyph, selectFont} from '../src/core/dialogue.ts';
 import {LanguageSession} from '../src/renderer/session.ts';
 import {commandSource, editEffect, effectRanges, moveWidget, pageHeaders, visualPageAtSelection, widgetDropTarget, widgetProperties} from '../src/renderer/widgets.ts';
 import {commands, planFormat, validatedShortcuts, migrateShortcuts} from '../src/renderer/format.ts';
@@ -32,6 +32,47 @@ test('compiler page boundaries map to explicit, source-line, and automatic heade
   const other = nested.projection('ENTRY');
   const hit = pageHeaders(compile(nested.language(), 'ENTRY', font), nested.document.sourceId, other, other.text);
   assert.deepEqual(hit.map(({at, referenced}) => [at, referenced]), [[0, false], [1, true]]);
+});
+
+test('code-point measurement wraps and paginates with full UTF-16 glyph spans', () => {
+  const session = makeSession('LANGUAGE=fixture,Fixture\nFONT=Renogare,48.5\nENTRY=A𠀀{n}A{n}A{n}A 𠀀{#red}𠀁{#}');
+  const fnt = readFont('<font><info face="Renogare" size="64"/><common lineHeight="64" base="51"/><page id="0" file="font.png"/>' +
+    '<char id="65" x="0" y="0" width="8" height="18" xoffset="1" yoffset="10" xadvance="1100"/>' +
+    '<char id="131072" x="8" y="0" width="8" height="17" xoffset="2" yoffset="9" xadvance="250"/>' +
+    '<char id="32" x="0" y="0" width="0" height="0" xoffset="0" yoffset="0" xadvance="20"/>' +
+    '<kerning first="65" second="131072" amount="-20"/><kerning first="65" second="65" amount="-7"/></font>', 'font.fnt');
+  const language = session.language();
+  const sizes = [{...fnt, size: 32}, fnt, {...fnt, size: 96}];
+  assert.equal(selectFont(sizes, language.face, language.size), fnt);
+  assert.equal(selectFont(sizes, language.face, 64), fnt);
+  assert.equal(selectFont(sizes, language.face, 64.5).size, 96);
+  assert.equal(selectFont(sizes, language.face, 100).size, 96);
+  const fractional = readFont('<font><info face="Renogare" size="48.2"/><common lineHeight="32"/><page id="0" file="font.png"/>' +
+    '<char id="65" x="0" y="0" width="8" height="18" xoffset="1" yoffset="10" xadvance="20"/></font>', 'fractional.fnt');
+  const requested = readLanguage('FONT=Renogare,48.2\nENTRY=A');
+  assert.equal(selectFont([...sizes, fractional], requested.face, requested.size), fractional);
+  const score = compile(language, 'ENTRY', fnt);
+  assert.equal(score.maxWidth, 1333);
+  assert.deepEqual(score.pages.map(page => [page.boundary?.kind, page.lines, page.height]),
+    [[undefined, 4, 256], ['automatic', 1, 64]]);
+  const [first, second] = score.pages[0].glyphs;
+  assert.deepEqual([first.character, second.character, second.x, second.y, second.metric.dy],
+    ['A', '𠀀', 1093, 0, 9]);
+  assert.deepEqual([...score.diagnostics], ['Missing glyph U+20001']);
+  const span = session.projection('ENTRY');
+  const {sourceId, text} = session.document;
+  const headers = pageHeaders(score, sourceId, span, span.text);
+  const at = span.text.lastIndexOf('𠀀');
+  assert.equal(headers[1].at, at);
+  for (const offset of [at, at + 1]) {
+    const position = positionAtSource(score, sourceId, span.from + span.offsets[offset]);
+    assert.equal(position.page, 1);
+    assert.equal(position.glyph, 0);
+    assert.equal(visualPageAtSelection(score, headers, position, {head: offset, assoc: 1, empty: true}), 1);
+  }
+  const {source} = originAtGlyph(score, 1, 0);
+  assert.equal(source.to - source.from, 2);
+  assert.equal(text.slice(source.from, source.to), '𠀀');
 });
 
 test('Visual caret stays on the displayed side of source line boundaries at the captured Windows offsets', () => {

@@ -69,7 +69,8 @@ for (const filename of languages) {
 const output = execFileSync('cargo', ['test', '--release', '--locked', '--manifest-path', 'src-tauri/Cargo.toml',
   'oracle_snapshot', '--', '--ignored', '--nocapture'], {
   encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
-  env: {...process.env, CELESTE_PARITY_REQUEST: JSON.stringify({paths, routes, languages, runs})},
+  env: {...process.env, CELESTE_PARITY_REQUEST: JSON.stringify({paths,
+    routes: routes.map(path => path.replace(/^(\/layers\/\d+\/fonts\/)/, '$1Fonts/')), languages, runs})},
 });
 const rust = JSON.parse(output.split('\n').find(line => line.startsWith('ORACLE ')).slice(7));
 const {id: _electron, manifest, discoveryLog, ...expected} = electron.info;
@@ -78,7 +79,11 @@ assert.deepEqual(actual, expected);
 // Folder scanning in Electron can interleave independent subtrees, so compare asset sets within each ordered layer.
 const normalize = info => ({...info, layers: info.layers.map(layer => Object.fromEntries(
   Object.entries(layer).map(([key, value]) => [key, Array.isArray(value) ? [...value].sort() : value])))});
-assert.deepEqual(normalize(rustManifest), normalize(manifest));
+const legacyFonts = fonts => fonts.filter(name => /^Fonts\//i.test(name)).map(name => name.slice('Fonts/'.length));
+// The pinned oracle only indexed Dialog/Fonts and had no GUI font-page manifest.
+const comparableManifest = {...rustManifest, fonts: legacyFonts(rustManifest.fonts),
+  layers: rustManifest.layers.map(({guiTextures: _guiTextures, ...layer}) => ({...layer, fonts: legacyFonts(layer.fonts)}))};
+assert.deepEqual(normalize(comparableManifest), normalize(manifest));
 assert.deepEqual(rust.languages, languageFiles);
 assert.deepEqual(rust.assets, assets);
 const stats = values => ({samples: values.map(Math.round), median: Math.round([...values].sort((a, b) => a - b)[Math.floor(values.length / 2)])});

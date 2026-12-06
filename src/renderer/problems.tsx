@@ -47,9 +47,10 @@ type Props = {
   message: ReactNode;
   unsaved: ReactNode;
   navigate: (finding: Finding, fix: boolean, definition?: number) => void;
+  openFontGenerator?: () => void;
 };
 
-export function ProblemsDock({project, sources, primary, secondary, active, id, settings, translations, coverage, live, open, setOpen, busy, message, unsaved, navigate}: Props) {
+export function ProblemsDock({project, sources, primary, secondary, active, id, settings, translations, coverage, live, open, setOpen, busy, message, unsaved, navigate, openFontGenerator}: Props) {
   const [height, setHeight] = useState(27);
   const [request, setRequest] = useState<ScanRequest>();
   const [rule, setRule] = useState('');
@@ -176,6 +177,7 @@ export function ProblemsDock({project, sources, primary, secondary, active, id, 
           <button type="button" className="button small" onClick={copyReport} disabled={!visible.length}>{t('Copy Problems report')}</button>
           {settings.glyphs && <button type="button" className="button small" onClick={() => void copyText(characters, 'characters')}
             disabled={!characters}>{t('Copy missing characters')}</button>}
+          {openFontGenerator && <button type="button" className="button small" disabled={busy} onClick={openFontGenerator}>{t('Font Generator')}</button>}
           <button type="button" className="button small" aria-label={t('Close Problems panel')} onClick={() => {
             resizeDrag.current?.abort();
             setOpen(false);

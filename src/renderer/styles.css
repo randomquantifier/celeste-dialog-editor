@@ -169,6 +169,29 @@ h1, h2 { margin: 0; }
 .settings fieldset { display: grid; gap: 8px; margin: 0; padding: 8px 11px 11px; border-radius: 6px; border: 1px solid var(--line); }
 .settings legend { color: var(--accent); padding-inline: 4px; }
 .settings label { display: grid; gap: 4px; font-size: 0.923rem; }
+.font-generator { width: min(37rem, calc(100vw - 32px)); }
+.font-generator :is(select, input, textarea) { min-width: 0; width: 100%; }
+.font-generator textarea { resize: vertical; }
+.font-generator .settings-fields { align-content: start; }
+.font-generation-fields { display: grid; gap: inherit; }
+.font-generator .dialog-actions { flex-wrap: wrap; }
+.font-download, .font-local, .font-progress { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem .7rem; }
+.font-download > span:first-child, .font-progress > span { color: var(--secondary); }
+.font-download progress, .font-progress progress { flex: 1; min-width: 6rem; accent-color: var(--accent); }
+.font-local span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.font-note { color: var(--secondary); }
+.font-inline-error { color: var(--danger); }
+.font-name-size { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .6rem; }
+.font-name-size input[type="number"] { width: 8rem; max-width: 100%; }
+.font-name-size > span { grid-column: 1 / -1; }
+.font-character-summary { display: grid; gap: .25rem; }
+.font-character-summary code { font-family: inherit; overflow-wrap: anywhere; color: var(--secondary); }
+.font-result { display: grid; gap: .55rem; padding: .65rem .8rem; background: var(--chrome); border: 1px solid var(--line); border-radius: 6px; }
+.font-unsupported { display: grid; grid-template-columns: minmax(0, 1fr); gap: .2rem; color: var(--warning); }
+.font-stage-preview { display: grid; gap: .3rem; }
+.font-stage-preview canvas { display: block; max-width: 100%; height: auto; background: #292332; border-radius: 6px; }
+.font-stage-preview canvas[hidden] { display: none; }
+.font-result code { overflow-wrap: anywhere; }
 .definition-dialog textarea { width: 100%; font-family: var(--mono); resize: vertical; max-height: 55dvh; }
 .path-picker { display: flex; gap: 6px; }
 .path-picker input { flex: 1; }

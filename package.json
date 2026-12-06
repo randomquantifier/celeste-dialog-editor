@@ -14,7 +14,8 @@
     "test": "node --test tests/*.test.mjs",
     "smoke": "npm run build && node tests/electron-smoke.mjs",
     "package": "tauri build -- --locked",
-    "build:tauri": "node build-tauri.mjs",
+    "prepare:freetype": "node scripts/prepare-freetype.mjs",
+    "build:tauri": "npm run prepare:freetype && node build-tauri.mjs",
     "tauri": "tauri",
     "test:tauri": "node tests/tauri-functional.mjs",
     "bench": "npm run build && node tests/performance-electron.mjs"

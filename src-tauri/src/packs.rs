@@ -31,6 +31,10 @@ pub struct Pack {
 }
 
 impl Pack {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn read(&self, route: &str, limit: usize) -> Result<Option<Vec<u8>>> {
         let key = route.to_lowercase();
         let Some(name) = self.assets.get(&key) else {
@@ -266,12 +270,13 @@ fn zip_name(record: &ZipFileHeaderRecord<'_>) -> String {
 fn is_asset(name: &str) -> bool {
     if let Some(dialog) = name.strip_prefix("dialog/") {
         return (!dialog.contains('/') && dialog.ends_with(".txt"))
-            || dialog
-                .strip_prefix("fonts/")
-                .is_some_and(|path| has_extension(path, &["fnt", "png"]));
+            || has_extension(dialog, &["fnt", "png"]);
     }
     name.strip_prefix("graphics/").is_some_and(|path| {
         path.rsplit('/').next() == Some("portraits.xml")
+            || path
+                .strip_prefix("atlases/gui/")
+                .is_some_and(|name| !name.contains('/') && name.ends_with(".png"))
             || ["atlases/portraits/", "atlases/gui/emoji/"]
                 .iter()
                 .any(|prefix| {
@@ -374,10 +379,10 @@ fn archive_manifest(path: &Path, source: &mut Source) -> Result<Option<Vec<u8>>>
 fn folder_assets(path: &Path) -> Result<Index> {
     let mut assets = IndexMap::new();
     for (folder, recursive) in [
-        ("Dialog", false),
-        ("Dialog/Fonts", true),
+        ("Dialog", true),
         ("Graphics", true),
         ("Graphics/Atlases/Portraits", true),
+        ("Graphics/Atlases/Gui", false),
         ("Graphics/Atlases/Gui/emoji", true),
     ] {
         for file in index(path, folder, recursive, |relative| {

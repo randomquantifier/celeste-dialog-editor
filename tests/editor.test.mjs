@@ -159,14 +159,17 @@ test('virtual row windows have constant mounted size and retain the inline renam
   assert.ok(expanded.first <= 9 && expanded.last > 9);
 });
 
-test('a warmed dependent layout uses the latest nested reference and resource snapshot', async () => {
+test('a warmed dependent layout uses the latest nested reference and resource snapshot', async context => {
   const sourceId = 'mod/english';
   const files = {sourceId, bytes: Buffer.from('ROOT={+MIDDLE}\nMIDDLE={+LEAF}\nLEAF=A\nFALLBACK={+PACK}'), revision: 'v1',
     dependencies: [{sourceId: 'dependency', bytes: Buffer.from('PACK=A')}]};
   const session = new LanguageSession(files);
   const font = '<font><info face="Renogare" size="64"/><common lineHeight="64"/><page id="0" file="test.png"/>' +
     [65, 66, 67].map(id => '<char id="' + id + '" x="0" y="0" width="1" height="1" xoffset="0" yoffset="0" xadvance="10"/>').join('') + '</font>';
-  const engine = createPreview({getContext: () => ({})}, async () => new Blob([font]));
+  globalThis.createImageBitmap = async () => ({width: 1, height: 1});
+  context.after(() => delete globalThis.createImageBitmap);
+  const engine = createPreview({getContext: () => ({})}, async path =>
+    path === '/fonts/fixture.fnt' ? new Blob([font]) : new Blob(['test pixels']));
   await engine.loadAssets({content: false, fonts: ['fixture.fnt']});
   const original = session.snapshot();
   const word = result => result.score.pages[0].glyphs.map(glyph => glyph.character).join('');
@@ -182,4 +185,28 @@ test('a warmed dependent layout uses the latest nested reference and resource sn
   assert.equal(word(await engine.layoutDialogue(session.language(), 'FALLBACK', {})), 'A');
   session.replaceResources({...files, dependencies: [{sourceId: 'dependency', bytes: Buffer.from('PACK=C')}]});
   assert.equal(word(await engine.layoutDialogue(session.language(), 'FALLBACK', {})), 'C');
+});
+
+test('established vanilla language headers win while mounted text headers apply in order', () => {
+  const session = (active, vanilla, ...dependencies) => new LanguageSession({
+    sourceId: 'mod/Dialog/Custom.txt', bytes: Buffer.from(active), revision: 'fixture',
+    vanillaId: 'vanilla/Dialog/Custom.txt', vanilla: vanilla === undefined ? undefined : Buffer.from(vanilla),
+    dependencies: dependencies.map((text, index) => ({sourceId: 'layer/' + index, bytes: Buffer.from(text)})),
+  }).language();
+  const base = 'LANGUAGE=custom,Original\nFONT=Original Face,64\nBASE=Vanilla';
+  const dependencies = ['LANGUAGE=custom,Dependency\nFONT=Dependency Face,32\nLAYER=First',
+    'FONT=Second Face,47.5\nLAYER=Later'];
+  const active = 'FONT=Active Face,48.5\nENTRY=Authored';
+  for (const header of [base, base.replace('custom,Original', 'custom') + '\nICON=icon.png']) {
+    const language = session(active, header, ...dependencies);
+    assert.deepEqual([language.face, language.size, language.entries.get('layer')], ['Original Face', 64, 'Later']);
+  }
+  const inherited = session('ENTRY=Authored', undefined, ...dependencies);
+  assert.deepEqual([inherited.face, inherited.size, inherited.label], ['Second Face', 47.5, 'Dependency']);
+  const authored = session(active, base.replace('custom,Original', 'custom'), ...dependencies);
+  assert.deepEqual([authored.face, authored.size, authored.entries.get('base')], ['Active Face', 48.5, 'Vanilla']);
+  const reset = session('FONT=Earlier,32\nLANGUAGE=custom,Authored\nENTRY=Authored', undefined, ...dependencies);
+  assert.deepEqual([reset.face, reset.size, reset.label], ['Renogare', 64, 'Authored']);
+  const reordered = session('FONT=Earlier,32\nLANGUAGE=custom,Authored\nFONT=Final,48.2\nENTRY=Authored');
+  assert.deepEqual([reordered.face, reordered.size], ['Final', Math.fround(48.2)]);
 });

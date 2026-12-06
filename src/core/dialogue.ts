@@ -1,13 +1,15 @@
 import {DialogueDocument} from './document.ts';
 import type {Entry, SourceSpan} from './document.ts';
-import {authoredDialogueLines, languageHeaders, portraitShorthand} from './dialogue-syntax.ts';
+import {authoredDialogueLines, languageHeaders, portraitShorthand, reportsMissingGlyph} from './dialogue-syntax.ts';
 
 export type Expansion = {kind: 'insert' | 'runtime'; name: string; source: SourceSpan};
 export type Origin = {source: SourceSpan; via: readonly Expansion[]; sourceLineBreak?: boolean};
 type MappedText = {text: string; origins: Origin[]};
 
-export type Language = {
-  id: string; face: string; size: number; split: RegExp; commas: string; periods: string;
+export type LanguageHeader = {
+  id: string; label: string; icon: string; face: string; size: number; split: RegExp; commas: string; periods: string;
+};
+export type Language = LanguageHeader & {
   entries: {readonly size: number; has(id: string): boolean; get(id: string): string | undefined; keys(): IterableIterator<string>};
   definitions: ReadonlyMap<string, {id: string; sourceId: string}>;
   mappedEntry(id: string): MappedText | undefined;
@@ -27,9 +29,14 @@ function portion(value: MappedText, from: number, to: number): MappedText {
 function extent(value: MappedText, from: number, to: number): Origin {
   const first = value.origins[from];
   const last = value.origins[to - 1];
-  const source = first.source.sourceId === last.source.sourceId && first.via === last.via
+  const source = first.source.sourceId === last.source.sourceId &&
+    (first.via === last.via || first.source.to === last.source.from)
     ? {...first.source, to: last.source.to} : first.source;
   return {source, via: first.via, sourceLineBreak: first.sourceLineBreak};
+}
+
+function glyphOrigin(value: MappedText, from: number, to: number) {
+  return to === from + 1 ? value.origins[from] : extent(value, from, to);
 }
 
 function repeated(text: string, origin: Origin): MappedText {
@@ -99,29 +106,59 @@ function definitionsFor(document: DialogueDocument, base: Definitions) {
   return definitions;
 }
 
-export function readLanguage(source: string | DialogueDocument, base?: Language, header?: Language): Language {
-  const document = typeof source === 'string' ? DialogueDocument.fromText('dialogue', source) : source;
-  const definitions = definitionsFor(document, base?.definitions ?? noDefinitions);
-  const mapped = new Map<string, MappedText>();
-  const metadata = {id: base?.id ?? 'english', face: base?.face ?? 'Renogare', size: base?.size ?? 64,
-    split: base?.split ?? /(\s|\{|\})/, commas: base?.commas ?? ',', periods: base?.periods ?? '.!?'};
-  if (!header) for (const key of languageHeaders) {
-    const entry = document.getEntry(key);
-    if (!entry) continue;
+function readLanguageHeader(document: DialogueDocument, inherited?: LanguageHeader): LanguageHeader {
+  const metadata = {id: inherited?.id ?? 'english', label: inherited?.label ?? '', icon: inherited?.icon ?? '',
+    face: inherited?.face ?? 'Renogare', size: inherited?.size ?? 64,
+    split: inherited?.split ?? /(\s|\{|\})/, commas: inherited?.commas ?? ',', periods: inherited?.periods ?? '.!?'};
+  const headers: Entry[] = [];
+  for (const key of languageHeaders) {
+    const duplicates = document.duplicateIndices.get(key);
+    if (duplicates) {
+      for (const index of duplicates) headers.push(document.entries[index]);
+    } else {
+      const entry = document.getEntry(key);
+      if (entry) headers.push(entry);
+    }
+  }
+  headers.sort((a, b) => a.key.from - b.key.from);
+  for (const entry of headers) {
     const value = mappedLine(document.sourceId, document.text.slice(entry.body.from, entry.body.to).split(/[\r\n]/, 1)[0].trim(), entry.body.from).text;
-    switch (key) {
-      case 'language': metadata.id = value.split(',')[0]; break;
-      case 'font': {
-        const [face, size] = value.split(',');
-        metadata.face = face.trim();
-        metadata.size = Number(size);
+    switch (entry.id.toLowerCase()) {
+      case 'language': {
+        const comma = value.indexOf(',');
+        metadata.id = comma < 0 ? value : value.slice(0, comma);
+        if (comma >= 0) metadata.label = value.slice(comma + 1).trim();
+        // Everest clears the font when it encounters a LANGUAGE declaration.
+        metadata.face = 'Renogare';
+        metadata.size = 64;
         break;
       }
+      case 'font': {
+        const comma = value.indexOf(',');
+        if (comma < 0) break;
+        const face = value.slice(0, comma);
+        const size = Math.fround(Number(value.slice(comma + 1)));
+        if (face && !(Number.isFinite(size) && size > 0)) throw new Error('Invalid bitmap font size: ' + value);
+        metadata.face = face || 'Renogare';
+        metadata.size = face ? size : 64;
+        break;
+      }
+      case 'icon': metadata.icon = value; break;
       case 'split_regex': metadata.split = new RegExp(value); break;
       case 'commas': metadata.commas = value; break;
       case 'periods': metadata.periods = value; break;
     }
   }
+  return metadata;
+}
+
+export function readLanguage(source: string | DialogueDocument, base?: Language,
+  options?: {header?: LanguageHeader; preserve?: boolean}): Language {
+  const document = typeof source === 'string' ? DialogueDocument.fromText('dialogue', source) : source;
+  const definitions = definitionsFor(document, base?.definitions ?? noDefinitions);
+  const mapped = new Map<string, MappedText>();
+  const inherited = options ? options.header : base;
+  const metadata = inherited && options?.preserve ? inherited : readLanguageHeader(document, inherited);
   function mappedEntry(id: string) {
     const entry = languageHeaders.has(id) ? undefined : document.getEntry(id);
     if (!entry) return base?.mappedEntry(id);
@@ -133,8 +170,8 @@ export function readLanguage(source: string | DialogueDocument, base?: Language,
     mapped.set(id, result);
     return result;
   }
-  const {id, face, size, split, commas, periods} = header ?? metadata;
-  return {id, face, size, split, commas, periods, definitions, mappedEntry, entries: {
+  const {id, label, icon, face, size, split, commas, periods} = metadata;
+  return {id, label, icon, face, size, split, commas, periods, definitions, mappedEntry, entries: {
     get size() {return definitions.size;},
     has: key => definitions.has(key), get: key => mappedEntry(key)?.text, keys: () => definitions.keys(),
   }};
@@ -181,14 +218,31 @@ function resolveSavedata(language: Language, font: Font, context: PreviewContext
   const alternate = context.theoSisterAlternateName ? override(context.theoSisterAlternateName) : localized('theo_sister_alt_name', 'Maddy');
   const sisterName = context.theoSisterName ? override(context.theoSisterName)
     : playerName.text.toLowerCase().includes(sister.text.toLowerCase()) ? alternate : sister;
-  const displayName = playerName.text.split('').every(character => character === ' ' || font.glyphs.has(character.charCodeAt(0)))
-    ? playerName : defaultName;
-  return {name: displayName, theosistername: sisterName};
+  for (const character of playerName.text) {
+    if (character !== ' ' && !font.glyphs.has(character.codePointAt(0)!)) {
+      return {name: defaultName, theosistername: sisterName};
+    }
+  }
+  return {name: playerName, theosistername: sisterName};
+}
+
+function insideSurrogatePair(source: string, offset: number) {
+  const low = source.charCodeAt(offset);
+  if (!(low >= 0xdc00 && low <= 0xdfff)) return false;
+  const high = source.charCodeAt(offset - 1);
+  return high >= 0xd800 && high <= 0xdbff;
 }
 
 export function splitOffsets(source: string, pattern: RegExp) {
   const tokens: {text: string; from: number; to: number}[] = [];
   function add(from: number, to: number) {
+    if (to <= from) return;
+    // Language regexes can split a surrogate pair. Keep the scalar whole and
+    // retain UTF-16 offsets for the renderer's source maps.
+    if (insideSurrogatePair(source, from)) {
+      from += tokens[tokens.length - 1]?.to === from + 1 ? 1 : -1;
+    }
+    if (insideSurrogatePair(source, to)) to++;
     if (to > from) tokens.push({text: source.slice(from, to), from, to});
   }
   let start = 0;
@@ -211,7 +265,7 @@ export type Metric = {
   dx: number; dy: number; advance: number; kerning: Map<number, number>;
 };
 export type Font = {
-  file: string; face: string; size: number; lineHeight: number;
+  file: string; face: string; size: number; lineHeight: number; baseline?: number;
   pages: Map<number, string>; glyphs: Map<number, Metric>;
 };
 
@@ -227,8 +281,11 @@ export function readFont(source: string, file: string): Font {
     }
     const num = (key: string) => Number(attributes[key]);
     switch (row[1]) {
-      case 'info': font.face = attributes.face; font.size = num('size'); break;
-      case 'common': font.lineHeight = num('lineHeight'); break;
+      case 'info': font.face = attributes.face; font.size = Math.fround(num('size')); break;
+      case 'common':
+        font.lineHeight = num('lineHeight');
+        if (attributes.base !== undefined) font.baseline = num('base');
+        break;
       case 'page': font.pages.set(num('id'), attributes.file); break;
       case 'char':
         font.glyphs.set(num('id'), {
@@ -241,42 +298,66 @@ export function readFont(source: string, file: string): Font {
     }
   }
   for (const {first, second, amount} of kernings) font.glyphs.get(first)?.kerning.set(second, amount);
-  if (!font.face || !(font.size > 0) || !(font.lineHeight > 1) || !font.pages.size || !font.glyphs.size) {
+  if (!font.face || !Number.isFinite(font.size) || !(font.size > 0) ||
+    !(font.lineHeight > 1) || !font.pages.size || !font.glyphs.size) {
     throw new Error('Invalid XML bitmap font: ' + file);
   }
   return font;
 }
 
 export function mergeFontLayers(base: Font[], mod: Font[]): Font[] {
-  const sizes = new Map<string, Font>();
-  for (const font of [...base, ...mod]) {
-    const key = font.face + '\0' + font.size;
-    const existing = sizes.get(key);
-    if (!existing) {
-      sizes.set(key, {...font, pages: new Map(font.pages), glyphs: new Map(font.glyphs)});
-      continue;
-    }
-    const pageIds = new Map<number, number>();
-    let next = Math.max(-1, ...existing.pages.keys()) + 1;
-    for (const [id, glyph] of font.glyphs) {
-      if (existing.glyphs.has(id)) continue;
-      const page = font.pages.get(glyph.page);
-      if (!page) continue;
-      if (!pageIds.has(glyph.page)) {
-        pageIds.set(glyph.page, next);
-        existing.pages.set(next++, page);
-      }
-      existing.glyphs.set(id, {...glyph, page: pageIds.get(glyph.page)!});
-    }
+  const paths = new Map<string, Font[]>();
+  // Fonts.Prepare registers the winning mod definition at each virtual path,
+  // followed by vanilla paths that have no mod definition.
+  for (const font of mod) {
+    if (!paths.has(font.file)) paths.set(font.file, []);
+    paths.get(font.file)!.push(font);
   }
-  return [...sizes.values()];
+  for (const font of base) {
+    if (!paths.has(font.file)) paths.set(font.file, []);
+    paths.get(font.file)!.unshift(font);
+  }
+  const faces = new Map<string, Font[]>();
+  for (const layers of paths.values()) {
+    const face = layers.at(-1)!.face;
+    let sizes = faces.get(face);
+    if (!sizes) faces.set(face, sizes = []);
+    let merged: Font | undefined;
+    for (const layer of layers) {
+      // Monocle reuses a size already loaded from an earlier path. Everest
+      // removes it temporarily while it reads the remaining layers at this path.
+      const index = sizes.findIndex(font => font.size === layer.size);
+      const font = index < 0 ? layer : sizes.splice(index, 1)[0];
+      if (!merged) merged = {...font, face, pages: new Map(font.pages), glyphs: new Map(font.glyphs)};
+      else extendFont(merged, font);
+    }
+    sizes.push(merged!);
+  }
+  return [...faces.values()].flat();
+}
+
+function extendFont(existing: Font, font: Font) {
+  const pageIds = new Map<number, number>();
+  let next = Math.max(-1, ...existing.pages.keys()) + 1;
+  for (const [id, glyph] of font.glyphs) {
+    if (existing.glyphs.has(id)) continue;
+    if (!pageIds.has(glyph.page)) {
+      pageIds.set(glyph.page, next);
+      existing.pages.set(next++, font.pages.get(glyph.page) ?? '');
+    }
+    existing.glyphs.set(id, {...glyph, page: pageIds.get(glyph.page)!});
+  }
 }
 
 export function selectFont(fonts: Font[], face: string, size: number): Font {
   const sizes = fonts.filter(font => font.face === face).sort((a, b) => a.size - b.size);
-  const font = sizes.find(font => font.size >= size) ?? sizes.at(-1);
-  if (!font) throw new Error('Missing bitmap font face: ' + face);
-  return font;
+  if (!sizes.length) throw new Error('Missing bitmap font face: ' + face);
+  return fontAtSize(sizes, size);
+}
+
+/** Select from a nonempty list of bitmap sizes in ascending order. */
+export function fontAtSize(sizes: readonly Font[], size: number): Font {
+  return sizes.find(font => font.size >= size) ?? sizes[sizes.length - 1];
 }
 
 export type Portrait = {sprite: string; expression: string; right: boolean; flip: boolean; upsideDown: boolean};
@@ -396,30 +477,39 @@ export function compile(language: Language, id: string, font: Font,
       accumulated = 0;
     }
   }
-  function addWord(word: string, origins: Origin[]) {
+  function addWord(value: MappedText, from = 0, word = value.text) {
     let width = 0;
-    for (let i = 0; i < word.length; i++) {
-      const metric = metricFor(word.charCodeAt(i));
-      if (metric) width += metric.advance + (metric.kerning.get(word.charCodeAt(i + 1)) ?? 0);
+    for (let i = 0, next = 0; i < word.length; i = next) {
+      const point = word.codePointAt(i)!;
+      next = i + (point > 0xffff ? 2 : 1);
+      const metric = metricFor(point);
+      if (!metric) continue;
+      width += metric.advance + (next < word.length ? metric.kerning.get(word.codePointAt(next)!) ?? 0 : 0);
     }
-    if (x + Math.max(0, width) * scale > maxWidth && origins[0]) newLine(origins[0]);
-    for (let i = 0; i < word.length; i++) {
-      const character = word[i];
-      if ((!x && character === ' ') || character === '\\') continue;
-      const metric = metricFor(word.charCodeAt(i));
+    if (x + Math.max(0, width) * scale > maxWidth && value.origins[from]) {
+      newLine(glyphOrigin(value, from, from + (word.codePointAt(0)! > 0xffff ? 2 : 1)));
+    }
+    for (let i = 0, next = 0; i < word.length; i = next) {
+      const point = word.codePointAt(i)!;
+      next = i + (point > 0xffff ? 2 : 1);
+      if ((!x && point === 32) || point === 92) continue;
+      const character = next === i + 1 ? word[i] : word.slice(i, next);
+      const metric = metricFor(point);
       if (!metric) {
-        diagnostics.add('Missing glyph U+' + word.charCodeAt(i).toString(16).toUpperCase().padStart(4, '0'));
+        if (reportsMissingGlyph(character)) diagnostics.add('Missing glyph U+' + point.toString(16).toUpperCase().padStart(4, '0'));
         continue;
       }
       const punctuation = language.commas.includes(character) ? 0.15 : language.periods.includes(character) ? 0.3 : 0;
       if (!punctuation) talk(true);
-      const origin = origins[i];
+      const origin = glyphOrigin(value, from + i, from + next);
       page.glyphs.push({index: index++, origin, character, metric, emoji: emojis.get(metric.id)?.name, x, y, at: time, color, scale, wave, shake, impact});
       sourcePositions.push({page: pages.length - 1, time, glyph: page.glyphs.length - 1, origin});
       lineScale = Math.max(lineScale, scale);
       lineEnd = x + metric.advance * scale;
-      x = lineEnd + (metric.kerning.get(word.charCodeAt(i + 1)) ?? 0) * scale;
-      wait(impact ? 0.0035 : delay + (i === word.length - 1 && word[i - 1] !== '\\' ? punctuation : 0));
+      // FancyText.AddWord positions using the current character as the
+      // kerning key. Its separate Measure call uses the following character.
+      x = lineEnd + (next < word.length ? (metric.kerning.get(point) ?? 0) * scale : 0);
+      wait(impact ? 0.0035 : delay + (next === word.length && word[i - 1] !== '\\' ? punctuation : 0));
     }
   }
   function setPortrait(portrait: Portrait | null) {
@@ -436,7 +526,7 @@ export function compile(language: Language, id: string, font: Font,
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
     if (part.text !== '{') {
-      addWord(part.text, source.origins.slice(part.from, part.to));
+      addWord(source, part.from, part.text);
       continue;
     }
     let close = i + 1;
@@ -504,16 +594,16 @@ export function compile(language: Language, id: string, font: Font,
           diagnostics.add('Unknown savedata variable: ' + (args[0] ?? ''));
           sourcePositions.push({page: pages.length - 1, time, origin});
           const marker = '[SD:' + (args[0] ?? '') + ']';
-          addWord(marker, repeated(marker, origin).origins);
+          addWord(repeated(marker, origin));
           break;
         }
         const via: Expansion[] = [...origin.via, {kind: 'runtime', name, source: origin.source}];
         const initialPosition = sourcePositions.length;
         const runtime = substituteEmojis({text: value.text, origins: Array.from({length: value.text.length}, (_, index) => ({
           source: value.origins[index]?.source ?? origin.source,
-          via: [...via, ...(value.origins[index]?.via ?? [])],
+          via: value.origins[index]?.via.length ? [...via, ...value.origins[index].via] : via,
         }))});
-        addWord(runtime.text, runtime.origins);
+        addWord(runtime);
         if (initialPosition === sourcePositions.length) sourcePositions.push({page: pages.length - 1, time, origin});
         break;
       }

@@ -53,6 +53,126 @@ fn open_directory(path: &Path) -> io::Result<std::os::fd::OwnedFd> {
 }
 
 #[cfg(unix)]
+pub fn create_resource_directory(path: &Path) -> io::Result<()> {
+    use rustix::fs::{mkdirat, Mode};
+    let parent = open_directory(path.parent().ok_or_else(invalid_path)?)?;
+    mkdirat(
+        &parent,
+        path.file_name().ok_or_else(invalid_path)?,
+        Mode::from_bits_truncate(0o755),
+    )?;
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn create_resource_directory(path: &Path) -> io::Result<()> {
+    let parent = path.parent().ok_or_else(invalid_path)?;
+    if parent.canonicalize()? != parent {
+        return Err(invalid_path());
+    }
+    std::fs::create_dir(path)
+}
+
+#[cfg(unix)]
+pub fn publish_new_file(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> io::Result<()>,
+) -> io::Result<File> {
+    use rustix::fs::{fstat, fsync, linkat, openat, unlinkat, AtFlags, Mode, OFlags};
+    use std::io::Write;
+    let parent = path.parent().ok_or_else(invalid_path)?;
+    let name = path.file_name().ok_or_else(invalid_path)?;
+    let directory = open_directory(parent)?;
+    let temporary = format!(".celeste-dialog-{}.tmp", uuid::Uuid::new_v4());
+    let mut file: File = openat(
+        &directory,
+        temporary.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_bits_truncate(0o644),
+    )?
+    .into();
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        check()?;
+        let original = fstat(&directory)?;
+        let current = fstat(open_directory(parent)?)?;
+        if (original.st_dev, original.st_ino) != (current.st_dev, current.st_ino) {
+            return Err(invalid_path());
+        }
+        linkat(
+            &directory,
+            temporary.as_str(),
+            &directory,
+            name,
+            AtFlags::empty(),
+        )?;
+        Ok(())
+    })();
+    let _ = unlinkat(&directory, temporary.as_str(), AtFlags::empty());
+    if result.is_ok() {
+        let _ = fsync(&directory);
+    }
+    result.map(|()| file)
+}
+
+#[cfg(windows)]
+pub fn publish_new_file(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> io::Result<()>,
+) -> io::Result<File> {
+    use std::io::Write;
+    let parent = path.parent().ok_or_else(invalid_path)?;
+    if parent.canonicalize()? != parent {
+        return Err(invalid_path());
+    }
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    check()?;
+    if parent.canonicalize()? != parent {
+        return Err(invalid_path());
+    }
+    temporary
+        .persist_noclobber(path)
+        .map_err(|error| error.error)
+}
+
+#[cfg(unix)]
+pub fn remove_published_file(path: &Path, published: &File) -> io::Result<()> {
+    use rustix::fs::{fstat, statat, unlinkat, AtFlags};
+    let directory = open_directory(path.parent().ok_or_else(invalid_path)?)?;
+    let name = path.file_name().ok_or_else(invalid_path)?;
+    let original = fstat(published)?;
+    let current = match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
+        Err(failure) => return Err(failure.into()),
+    };
+    if (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino) {
+        return Err(invalid_path());
+    }
+    unlinkat(&directory, name, AtFlags::empty())?;
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn remove_published_file(path: &Path, published: &File) -> io::Result<()> {
+    let current = match open_file(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if file_id(&current)? != file_id(published)? {
+        return Err(invalid_path());
+    }
+    drop(current);
+    std::fs::remove_file(path)
+}
+
+#[cfg(unix)]
 pub fn replace_file(
     path: &Path,
     bytes: &[u8],

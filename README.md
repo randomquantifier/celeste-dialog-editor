@@ -26,7 +26,7 @@ On macOS, the native and in-app **File** menus share the same actions, enabled s
 
 ## Development
 
-Install Node.js 24 or later, Rust 1.95, and the platform build prerequisites. Use Xcode Command Line Tools on macOS, Visual Studio C++ Build Tools on Windows, and WebKitGTK 4.1 development libraries on Linux. [Desktop build prerequisites](https://v2.tauri.app/start/prerequisites/)
+Install Node.js 24 or later, Rust 1.95, CMake 3.16 or later, and the platform build prerequisites. Use Xcode Command Line Tools on macOS, Visual Studio C++ Build Tools on Windows, and WebKitGTK 4.1 development libraries on Linux. [Desktop build prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 ```sh
 npm ci
@@ -96,6 +96,14 @@ Open **Problems** from the status area. The panel starts collapsed. Drag its upp
 
 Configure each rule in **File → Settings**. For missing translations, choose a reference language and one or more target languages. Inherited translations do not satisfy authored coverage. See the [dialogue behavior guide](docs/dialogue-behavior.md) for details.
 
+## Generate missing glyphs
+
+Open **Problems → Font Generator**. The generator selects the matching preset from the effective bitmap font and starts with **Current Language File**. You can switch to **Current Entry** or enter characters manually. The scan includes unsaved dialogue and skips glyphs already supplied by the game or mounted supplements.
+
+Simplified Chinese, Japanese, Korean, and Russian outlines are downloaded only when you choose **Download font**. A verified download is reused offline across projects. Choose **Custom Font** to supplement with a local outline, or **Create a New Font** to create a standalone face. A standalone face needs a separate `FONT` assignment before dialogue uses it.
+
+Review the staged bitmap preview, then choose **Add to Current Mod** and confirm the changes. The editor keeps existing glyphs and atlas pages, checks for collisions, refreshes the project, and reruns missing-glyph diagnostics while retaining drafts. **Export ZIP** saves the staged FNT and PNG files separately. Check the outline license before sharing reusable font resources. [Third-party notices](THIRD-PARTY-NOTICES.md)
+
 ## Preview, localize, and save
 
 Choose a primary language and optionally a second language. Both editors follow the selected ID. The preview follows the active pane. The explorer flags missing translations and the empty pane offers **Create**. Drafts and undo history are independent per language. In single-language mode, switching files tries the current ID before falling back to the first ID.
@@ -138,6 +146,8 @@ See [third-party notices](THIRD-PARTY-NOTICES.md) and the [v0.1.3 experimental b
 通过 **文件 → 打开** 选择已解包的模组，按提示选择《蔚蓝》的安装目录或 `Content` 目录。在 **源文本** 和 **可视化** 模式之间切换，也可以并排编辑两种语言。正式分发包均使用 Tauri。Electron 用于开发与回归测试。各平台的安装包见[上方安装说明](#install-the-experimental-beta)。
 
 - **问题面板**在状态栏打开，默认折叠，可拖动上缘调整高度。当前条目实时检查，选择当前语言或整个模组后开始扫描。可以按规则、语言和严重程度筛选，跳转到问题位置，使用可用的快速修复，或复制报告。
+- **问题 → 字体生成器**默认扫描当前语言文件，包括未保存的对话，并跳过游戏或已加载补丁中已有的字形。也可以扫描当前条目或手动输入字符。简体中文、日语、韩语和俄语预设需首次手动下载，之后可跨项目离线复用。自定义字体可使用本地字体补字或创建新字体。
+- 生成后可查看位图预览，选择 **添加到当前模组** 并确认，或单独 **导出 ZIP**。添加时会保留已有字形和图集页，并刷新预览和缺字诊断，未保存的草稿会保留。新字体需要在对话中另行设置 `FONT`。
 - **诊断规则**包括英文全角标点、英文半角标点空格、位图字体缺字、已知原版指令、重复对话 ID 和缺失翻译。各项可在 **文件 → 设置** 中单独配置。半角标点空格与缺失翻译默认关闭。翻译检查以当前模组编写的条目为准，需选择参考语言与目标语言。
 - **对话 ID 列表**支持 **Cmd/Ctrl+T** 新建或重新聚焦输入框，**Enter** 添加，**Escape** 或 **取消** 关闭。用 **Cmd/Ctrl+点击** 切换选中状态，用 **Shift+点击** 选择连续范围。更改搜索、语言或项目会清除多选。右键可删除当前语言中选中的已编写条目。批量删除可一次撤销或重做，保存后才会写入文件。
 - **常用快捷键**包括 **Cmd/Ctrl+O** 打开，**Cmd/Ctrl+S** 保存，**Shift+Cmd/Ctrl+S** 保存全部，**F5** 重新加载，**Cmd/Ctrl+,** 打开设置。在 macOS 上无需先打开「文件」菜单。

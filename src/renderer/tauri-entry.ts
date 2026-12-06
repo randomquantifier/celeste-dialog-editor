@@ -3,7 +3,7 @@ import type { EditorBridge, LanguageFiles } from '../shared.ts';
 import { migrateShortcuts, validatedShortcuts } from './format.ts';
 import { defaultAppearance, parseAppearance } from '../theme.ts';
 
-type LanguageHeader = Pick<LanguageFiles, 'sourceId' | 'vanillaId' | 'revision'> & {
+type LanguageHeader = Pick<LanguageFiles, 'sourceId' | 'vanillaId' | 'revision' | 'resourceRevision'> & {
   length: number;
   vanillaLength: number | null;
   dependencies: { sourceId: string; label: string; length: number }[];
@@ -45,6 +45,29 @@ function normalizeBinaryResponse(value: unknown, label: string): ArrayBuffer {
 let generation: string | undefined;
 let dirtyUpdates = Promise.resolve();
 const bridge: EditorBridge = {
+  fontSources: {
+    listPresets: () => command('font_presets'),
+    startDownload: id => command('start_font_download', { id }),
+    downloadStatus: id => command('font_download_status', { id }),
+    cancelDownload: id => command('cancel_font_download', { id }),
+    pickLocal: () => command('pick_font_outline'),
+    presetForTarget: target => command('font_preset_for_target', {target}),
+    async readAsset(project, path) {
+      const frame = normalizeBinaryResponse(await command('read_font_asset', {project, path}), 'font asset');
+      if (!frame.byteLength) return null;
+      if (frame.byteLength < 64) throw new Error('Invalid font asset response.');
+      return {digest: new TextDecoder().decode(new Uint8Array(frame, 0, 64)), bytes: new Uint8Array(frame, 64)};
+    },
+    generate: request => command('start_font_generation', {request}),
+    generationStatus: id => command('font_generation_status', {id}),
+    discardGeneration: id => command('discard_font_generation', {id}),
+    async readStagedAsset(id, path) {
+      return new Uint8Array(normalizeBinaryResponse(await command('read_staged_font_asset', {id, path}), 'staged font asset'));
+    },
+    exportZip: id => command('export_staged_font_zip', {id}),
+    reviewInstall: id => command('review_font_install', {id}),
+    install: (id, token) => command('install_staged_font', {id, token}),
+  },
   syncFileMenu: /mac/i.test(navigator.platform) ? menu => command('sync_file_menu', { menu }) : undefined,
   async preferences() {
     const prefs = await command<Awaited<ReturnType<EditorBridge['preferences']>>>('preferences');

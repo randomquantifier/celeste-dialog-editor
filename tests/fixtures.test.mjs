@@ -14,7 +14,7 @@ test('generated Content serves bitmap glyphs, portraits, emoji and only the fixt
     assert.deepEqual(project.info.manifest.layers.map(layer => layer.label), ['FixtureDependency', 'FixtureTest']);
     const {dependencies} = await project.readLanguage('English.txt');
     assert.match(new TextDecoder().decode(dependencies[0].bytes), /FIXTURE_GREETING=Dependency text :fixture:/);
-    const font = readFont(new TextDecoder().decode(await project.readAsset('/fonts/fixture.fnt')), 'fixture.fnt');
+    const font = readFont(new TextDecoder().decode(await project.readAsset('/fonts/Fonts/fixture.fnt')), 'fixture.fnt');
     assert.equal(font.face, 'Renogare');
     assert.ok(font.glyphs.has('H'.codePointAt(0)));
     const gui = readAtlas(await project.readAsset('/atlas/Gui.meta'), true);

@@ -5,7 +5,7 @@ import {history, undo} from '@codemirror/commands';
 import {spacingWarnings} from '../src/core/ascii-spacing.ts';
 import {entryFindings, missingCharacterList} from '../src/core/diagnostics.ts';
 import {DialogueDocument} from '../src/core/document.ts';
-import {mergeFontLayers, readFont, readLanguage, selectFont} from '../src/core/dialogue.ts';
+import {compile, mergeFontLayers, readFont, readLanguage, selectFont} from '../src/core/dialogue.ts';
 import {createPreview} from '../src/core/engine.ts';
 import {missingCharacters} from '../src/core/glyphs.ts';
 import {commandWarnings, duplicateFinding, missingTranslation} from '../src/core/structural-diagnostics.ts';
@@ -140,16 +140,21 @@ test('missing glyph groups use Unicode scalars and preserve source and insert ca
 });
 
 test('legacy language split rules cannot divide a supplementary glyph finding', () => {
-  const language = readLanguage('SPLIT_REGEX=(.)\nTEST=𠀀𐀀');
-  const {missing} = missingCharacters(language, 'TEST', coverage('𐀀'));
+  const language = readLanguage('SPLIT_REGEX=(.)\nTEST=𠀀𐀀\u200d\uFE0F\u{E0100}');
+  const font = readFont('<font><info face="Renogare" size="64"/><common lineHeight="64"/><page id="0" file="font.png"/>' +
+    '<char id="65536" x="0" y="0" width="8" height="16" xoffset="0" yoffset="0" xadvance="12"/></font>', 'font.fnt');
+  const {missing} = missingCharacters(language, 'TEST', {glyphs: font.glyphs, emoji: () => false});
   assert.deepEqual(missing.map(({character}) => character), ['𠀀']);
   assert.equal(missing[0].occurrences[0].source.to - missing[0].occurrences[0].source.from, 2);
+  const score = compile(language, 'TEST', font);
+  assert.deepEqual([...score.diagnostics], ['Missing glyph U+20000']);
+  assert.deepEqual(score.pages[0].glyphs.map(glyph => [glyph.character, glyph.origin.source.to - glyph.origin.source.from]), [['𐀀', 2]]);
 });
 
 test('font coverage follows loaded layers and the selected face size', () => {
   const fnt = (name, size, chars) => readFont(`<font><info face="Fixture" size="${size}"/><common lineHeight="20"/><pages><page id="0" file="${name}.png"/></pages>` +
     [...chars].map(c => `<char id="${c.codePointAt(0)}" x="0" y="0" width="10" height="10" xoffset="0" yoffset="0" xadvance="10" page="0"/>`).join('') + '</font>', name);
-  const fonts = mergeFontLayers([fnt('base', 16, 'a')], [fnt('dependency', 16, '雪'), fnt('mod', 32, '星')]);
+  const fonts = mergeFontLayers([fnt('base', 16, 'a')], [fnt('base', 16, '雪'), fnt('mod', 32, '星')]);
   const language = readLanguage('TEST=a雪星𠀀');
   const font = selectFont(fonts, 'Fixture', 16);
   assert.deepEqual([...font.glyphs.keys()], ['a'.codePointAt(0), '雪'.codePointAt(0)]);
@@ -166,11 +171,11 @@ test('preview asset coverage checks bitmap pages and suppresses findings after f
   const font = (page, code) => '<font><info face="Fixture" size="64"/><common lineHeight="65"/>' +
     `<pages><page id="0" file="${page}"/></pages><char id="${code}" page="0" x="0" y="0" width="8" height="8" xoffset="0" yoffset="0" xadvance="8"/></font>`;
   assets.set('/fonts/base.fnt', font('base.png', 65));
-  assets.set('/fonts/base.png', 'base pixels');
-  assets.set('/layers/0/fonts/layer.fnt', font('layer.png', 9731));
-  assets.set('/layers/0/fonts/layer.png', 'layer pixels');
+  assets.set('/font-textures/base.png', 'base pixels');
+  assets.set('/layers/0/fonts/base.fnt', font('layer.png', 9731));
+  assets.set('/font-textures/layer.png', 'layer pixels');
   const manifest = {content: false, fonts: ['base.fnt'],
-    layers: [{label: 'Dependency', fonts: ['layer.fnt'], portraits: [], portraitXml: false}]};
+    layers: [{label: 'Dependency', fonts: ['base.fnt'], portraits: [], portraitXml: false}]};
   const fromFixture = () => createPreview({getContext: () => ({})}, async path =>
     assets.has(path) ? new Blob([assets.get(path)]) : undefined);
   const createImage = globalThis.createImageBitmap;
@@ -182,11 +187,11 @@ test('preview asset coverage checks bitmap pages and suppresses findings after f
     const coverage = await available.glyphCoverage(selected);
     assert.ok(coverage.glyphs.has(65) && coverage.glyphs.has(9731));
     assert.equal(await available.glyphCoverage({face: 'Absent', size: 64}), undefined);
-    assets.delete('/layers/0/fonts/layer.png');
+    assets.delete('/font-textures/layer.png');
     const missingPage = fromFixture();
     await missingPage.loadAssets(manifest);
     assert.equal(await missingPage.glyphCoverage(selected), undefined);
-    assets.delete('/layers/0/fonts/layer.fnt');
+    assets.delete('/layers/0/fonts/base.fnt');
     const missingLayer = fromFixture();
     await missingLayer.loadAssets(manifest);
     assert.equal(await missingLayer.glyphCoverage(selected), undefined);

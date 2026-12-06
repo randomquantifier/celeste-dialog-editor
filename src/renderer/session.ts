@@ -1,6 +1,7 @@
 import {ChangeSet} from '@codemirror/state';
 import {recordTiming} from '../core/performance.ts';
 import {readLanguage} from '../core/dialogue.ts';
+import type {LanguageHeader} from '../core/dialogue.ts';
 import {isDialogueMetadata, newDialogueIdPattern} from '../core/dialogue-syntax.ts';
 import {DialogueDocument, entryPattern} from '../core/document.ts';
 import type {Entry, TextEdit} from '../core/document.ts';
@@ -47,7 +48,7 @@ export class LanguageSession {
   dependencies: DialogueDocument[] = [];
   resourceNotes: string[] = [];
   private baseLanguage?: ReturnType<typeof readLanguage>;
-  private baseHeader?: ReturnType<typeof readLanguage>;
+  private headerOptions: {header?: LanguageHeader; preserve?: boolean} = {};
   private languages = new WeakMap<DialogueDocument, ReturnType<typeof readLanguage>>();
   private readonly listeners = new Set<(editedId?: string) => void>();
   subscribe = (listener: (editedId?: string) => void) => {
@@ -69,6 +70,7 @@ export class LanguageSession {
   private referenceLists = new WeakMap<ReturnType<typeof readLanguage>['definitions'], {label: string; entries: ReferenceEntry[]}>();
   private referenceLabels = new Map<string, string>();
   revision: string;
+  resourceRevision?: string;
   structureVersion = 0;
   readonly ranges = new Map<string, {from: number; to: number}>();
 
@@ -79,6 +81,7 @@ export class LanguageSession {
   }
 
   replaceResources(files: LanguageFiles) {
+    this.resourceRevision = files.resourceRevision;
     this.vanilla = files.vanilla && DialogueDocument.fromBytes(files.vanillaId, files.vanilla);
     this.resourceNotes = [...(files.resourceNotes ?? [])];
     this.referenceLabels = new Map((files.dependencies ?? []).map(file => [file.sourceId, file.label ?? file.sourceId]));
@@ -87,13 +90,14 @@ export class LanguageSession {
       catch {this.resourceNotes.push('Cannot decode ' + file.sourceId); return [];}
     });
     let base = this.vanilla && readLanguage(this.vanilla);
-    let header = base;
+    let header = base?.label || base?.icon ? base : undefined;
+    const preserve = Boolean(header);
     for (const dependency of this.dependencies) {
-      base = readLanguage(dependency, base);
-      if (!header && dependency.getEntry('LANGUAGE')) header = base;
+      base = readLanguage(dependency, base, {header, preserve});
+      header = base;
     }
     this.baseLanguage = base;
-    this.baseHeader = header;
+    this.headerOptions = {header, preserve};
     this.languages = new WeakMap();
     this.referenceLists = new WeakMap();
   }
@@ -102,7 +106,7 @@ export class LanguageSession {
     const start = performance.now();
     const cached = this.languages.get(snapshot);
     if (cached) {recordTiming('language', performance.now() - start); return cached;}
-    const language = readLanguage(snapshot, this.baseLanguage, this.baseHeader);
+    const language = readLanguage(snapshot, this.baseLanguage, this.headerOptions);
     this.languages.set(snapshot, language);
     recordTiming('language', performance.now() - start);
     return language;

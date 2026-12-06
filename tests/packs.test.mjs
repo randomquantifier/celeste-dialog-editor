@@ -8,32 +8,7 @@ import {openProject} from '../src/main/project.ts';
 import {compile, readFont} from '../src/core/dialogue.ts';
 import {LanguageSession} from '../src/renderer/session.ts';
 
-function zip(entries) {
-  const chunks = [], directory = [];
-  let offset = 0;
-  for (const [name, value] of entries) {
-    const filename = Buffer.from(name), bytes = Buffer.from(value);
-    let crc = -1;
-    for (const byte of bytes) {
-      crc ^= byte;
-      for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
-    }
-    crc = (~crc) >>> 0;
-    const local = Buffer.alloc(30), central = Buffer.alloc(46);
-    local.writeUInt32LE(0x04034b50); local.writeUInt16LE(20, 4); local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(bytes.length, 18); local.writeUInt32LE(bytes.length, 22); local.writeUInt16LE(filename.length, 26);
-    central.writeUInt32LE(0x02014b50); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(bytes.length, 20); central.writeUInt32LE(bytes.length, 24); central.writeUInt16LE(filename.length, 28);
-    central.writeUInt32LE(offset, 42);
-    chunks.push(local, filename, bytes);
-    directory.push(central, filename);
-    offset += local.length + filename.length + bytes.length;
-  }
-  const central = Buffer.concat(directory), end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
-  end.writeUInt32LE(central.length, 12); end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...chunks, central, end]);
-}
+import {fixtureZip as zip} from './support/fixtures.mjs';
 
 test('required and optional modules resolve by name, report duplicates, gaps, cycles and version mismatches', () => {
   const pack = (path, yaml) => ({path, modules: parseModules(yaml), assets: new Map(), read: async () => undefined});
@@ -109,7 +84,7 @@ test('ZIP dependency resources are read lazily by indexed paths and editable dia
   assert.equal(await project.readAsset('/layers/1/emoji/../portraits.xml'), undefined);
   await assert.rejects(openProject({content, mod: join(folder, 'Mods', 'filename-unrelated.zip')}), /Select a folder/);
   await assert.rejects(openProject({content, mod: join(folder, 'Mods')}), /Choose an unpacked mod folder/);
-  assert.deepEqual(project.info.manifest.layers[1].fonts, ['Custom.fnt']);
+  assert.deepEqual(project.info.manifest.layers[1].fonts, ['Fonts/Custom.fnt']);
   assert.equal(Buffer.from(await project.readAsset('/layers/1/portraits/custom/normal00.png')).toString(), 'original dependency pixels');
   assert.equal(Buffer.from(await project.readAsset('/layers/2/portraits/custom/normal00.png')).toString(), 'newest pixels');
   assert.equal(await project.readAsset('/layers/1/portraits/../unrelated.dll'), undefined);

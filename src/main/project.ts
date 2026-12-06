@@ -70,7 +70,7 @@ export async function openProject(paths: ProjectPaths) {
   }
   const [vanillaDialogs, fonts, resources, maps, collabId] = await Promise.all([
     indexFiles(content, 'Dialog', /\.txt$/i),
-    indexFiles(content, 'Dialog/Fonts', /\.(?:fnt|png)$/i),
+    indexFiles(content, 'Dialog', /\.(?:fnt|png)$/i, true),
     discoverPacks(content, mod, paths.extras),
     indexFiles(mod, 'Maps', /\.bin$/i, true).catch(() => new Map<string, string>()),
     checkedFile(mod, 'CollabUtils2CollabID.txt').then(async path => {
@@ -97,7 +97,9 @@ export async function openProject(paths: ProjectPaths) {
         const paths = [...layer.assets.values()];
         return {
           label: layer.modules[0]?.name ?? basename(layer.path),
-          fonts: paths.filter(file => /^Dialog\/Fonts\/.+\.fnt$/i.test(file)).map(file => file.slice('Dialog/Fonts/'.length)),
+          fonts: paths.filter(file => /^Dialog\/.+\.fnt$/i.test(file)).map(file => file.slice('Dialog/'.length)),
+          guiTextures: paths.filter(file => /^Graphics\/Atlases\/Gui\/[^/]+\.png$/i.test(file))
+            .map(file => file.slice('Graphics/Atlases/Gui/'.length)),
           portraits: paths.filter(file => /^Graphics\/Atlases\/Portraits\/.+\.png$/i.test(file))
             .map(file => file.slice('Graphics/Atlases/Portraits/'.length)),
           portraitXml: layer.assets.has('graphics/portraits.xml'),
@@ -136,25 +138,35 @@ export async function openProject(paths: ProjectPaths) {
 
   async function readAsset(encoded: string): Promise<Uint8Array | undefined> {
     const route = decodeURIComponent(encoded);
-    if (route.includes('\\') || route.includes('\0') || route.split('/').some(part => part === '..' || part === '.')) return undefined;
+    if (/[\\\0:]/.test(route) || route.slice(1).split('/').some(part => !part || part === '..' || part === '.')) return undefined;
     const definition = /^\/layers\/(\d+)\/portrait-definitions\/(Graphics\/(?:[^/]+\/)+Portraits\.xml)$/i.exec(route);
     if (definition) return resources.layers[Number(definition[1])]?.read(definition[2]);
     const emoji = /^\/layers\/(\d+)\/emoji\/(.+\.png)$/i.exec(route);
     if (emoji) return resources.layers[Number(emoji[1])]?.read('Graphics/Atlases/Gui/emoji/' + emoji[2]);
-    const layer = /^\/layers\/(\d+)\/(portraits\.xml|fonts\/(.+)|portraits\/(.+))$/.exec(route);
+    const gui = /^\/layers\/(\d+)\/gui\/([^/]+\.png)$/i.exec(route);
+    if (gui) return resources.layers[Number(gui[1])]?.read('Graphics/Atlases/Gui/' + gui[2]);
+    const layer = /^\/layers\/(\d+)\/(portraits\.xml|fonts\/(.+\.fnt)|portraits\/(.+))$/i.exec(route);
     if (layer) {
       const source = resources.layers[Number(layer[1])];
       if (!source) return undefined;
       return source.read(layer[2] === 'portraits.xml' ? 'Graphics/Portraits.xml'
-        : layer[3] ? 'Dialog/Fonts/' + layer[3] : 'Graphics/Atlases/Portraits/' + layer[4]);
+        : layer[3] ? 'Dialog/' + layer[3] : 'Graphics/Atlases/Portraits/' + layer[4]);
     }
     let path: string | undefined;
     if (route === '/portraits') path = 'Graphics/Portraits.xml';
     else if (/^\/atlas\/(?:Gui(?:\d+\.data|\.meta)|Portraits(?:\.meta|\/[\w /.-]+\.data))$/.test(route)) {
       path = 'Graphics/Atlases/' + route.slice('/atlas/'.length);
-    } else if (route.startsWith('/fonts/')) {
+    } else if (/^\/fonts\/.+\.fnt$/i.test(route)) {
       const file = fonts.get(route.slice(7).toLowerCase());
-      if (file) path = 'Dialog/Fonts/' + file;
+      if (file) path = 'Dialog/' + file;
+    } else if (/^\/font-textures\/.+\.png$/i.test(route)) {
+      const name = route.slice('/font-textures/'.length);
+      const virtualPath = 'Dialog/' + name;
+      const key = virtualPath.toLowerCase();
+      const pack = resources.layers.findLast(layer => layer.assets.has(key));
+      if (pack) return pack.read(virtualPath);
+      const file = fonts.get(name.toLowerCase());
+      if (file) path = 'Dialog/' + file;
     }
     if (!path) return undefined;
     try {

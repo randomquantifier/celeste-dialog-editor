@@ -60,6 +60,23 @@ test('inline emoji renders as one glyph with a source span through dialogue refe
   assert.equal(score.diagnostics.size, 0);
 });
 
+test('supplementary glyphs retain insert, formatting, emoji, and runtime source positions', () => {
+  const raw = 'FILE_DEFAULT=A\nENTRY={~}{+INNER}{/~}:phone:{savedata name}\nINNER=𠀀';
+  const language = readLanguage(raw);
+  const id = '𠀀'.codePointAt(0);
+  const font = {...fixtureFont, glyphs: new Map([...fixtureFont.glyphs, [id, {id, advance: 20, kerning: new Map()}]])};
+  const score = compile(language, 'ENTRY', font, undefined, {playerName: '𠀀'},
+    name => name === 'phone' ? {width: 12, height: 16} : undefined);
+  const [insert, emoji, runtime] = score.pages[0].glyphs;
+  assert.deepEqual([insert.character, insert.wave, emoji.emoji, runtime.character, runtime.wave],
+    ['𠀀', true, 'phone', '𠀀', false]);
+  const source = origin => raw.slice(origin.from, origin.to);
+  assert.equal(source(insert.origin.source), '𠀀');
+  assert.equal(source(insert.origin.via[0].source), '{+INNER}');
+  assert.equal(source(runtime.origin.via[0].source), '{savedata name}');
+  assert.deepEqual([...score.diagnostics], []);
+});
+
 test('font sprites use sequence repetitions and packed RGBA data', () => {
   assert.deepEqual(animationFrames('0-2,4*2,9'), [0, 1, 2, 4, 4, 9]);
   const bytes = Uint8Array.of(3, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 2, 128, 0, 32, 128);
@@ -268,9 +285,11 @@ test('one mod layer overrides dialogue and extends bitmap faces with distinct pa
     glyphs: new Map([[65, {id: 65, page: 0, advance: 20}]])};
   const mod = {...base, pages: new Map([[0, '/mod/fonts/shared.png']]),
     glyphs: new Map([[65, {id: 65, page: 0, advance: 30}], [66, {id: 66, page: 0, advance: 36}]])};
-  const [merged] = mergeFontLayers([base], [mod]);
+  const unrelated = {...mod, file: 'another.fnt', glyphs: new Map([[67, {id: 67, page: 0, advance: 10}]])};
+  const [merged] = mergeFontLayers([base], [mod, unrelated]);
   assert.equal(merged.glyphs.get(65).advance, 20);
   assert.equal(merged.pages.get(merged.glyphs.get(66).page), '/mod/fonts/shared.png');
+  assert.equal(merged.glyphs.has(67), false);
   assert.equal(base.glyphs.has(66), false);
 });
 

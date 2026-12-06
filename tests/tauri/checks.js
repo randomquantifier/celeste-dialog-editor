@@ -87,6 +87,194 @@
     }
     check(localStorage.getItem('celeste-functional-sentinel') === null, 'WebView storage leaked from another launch');
     localStorage.setItem('celeste-functional-sentinel', 'disposable');
+    if (window.__celesteTestFontSources) {
+      const fontSources = await until(() => window.editor?.fontSources, 'Native font sources bridge available');
+      const presets = await fontSources.listPresets();
+      const chinese = presets.find(preset => preset.id === 'simplified-chinese');
+      check(presets.length === 4 && chinese?.status === 'downloadRequired' && chinese.version === '1.004',
+        'The native preset registry sees an empty disposable font cache');
+      for (const [id, version] of [['japanese', '2.004'], ['korean', '2.004'], ['russian', '2.000']]) {
+        const preset = presets.find(preset => preset.id === id);
+        check(preset?.status === 'downloadRequired' && preset.version === version,
+          'The native preset registry exposes the verified ' + id + ' profile');
+      }
+      check(!presets.some(preset => preset.id === 'other'), 'Renogare is absent from the font picker');
+      const rejected = await fontSources.startDownload('simplified-chinese').then(() => false,
+        error => String(error).includes('disposable functional-test profile'));
+      check(rejected && await fontSources.downloadStatus('simplified-chinese') === null,
+        'The disposable app cannot start an external download');
+      window.__celesteFunctionalResult = {ok: true, phase: 'font preset registry, disposable cache, and download isolation'};
+      return;
+    }
+    if (window.__celesteTestFontGenerator) {
+      const fonts = await until(() => window.editor?.fontSources, 'Font Generator bridge is ready');
+      const nativeGenerate = fonts.generate;
+      const nativeDiscard = fonts.discardGeneration;
+      const nativePick = fonts.pickLocal;
+      let fixture = await nativePick();
+      fonts.pickLocal = async () => fixture = await nativePick();
+      const presets = await fonts.listPresets();
+      let downloads = 0, transfer = null, cached = false, holdNext, last, discarded = [], presetRequests = 0;
+      fonts.listPresets = async () => presets.map(preset => cached && preset.id === 'simplified-chinese' ? {...preset, status: 'ready'} : preset);
+      fonts.startDownload = async () => {downloads++; return transfer = {state: 'downloading', received: 3, total: 8};};
+      fonts.downloadStatus = async () => transfer;
+      fonts.cancelDownload = async () => transfer = {state: 'cancelled'};
+      fonts.generate = async request => {
+        const resume = holdNext;
+        holdNext = undefined;
+        if (request.outline.kind === 'preset') presetRequests++;
+        // Keep production generation and stages. Substitute the test-owned outline for the controlled download.
+        const id = await nativeGenerate(request.outline.kind === 'preset'
+          ? {...request, outline: {kind: 'local', id: fixture.id, faceIndex: 0}} : request);
+        last = {id, request};
+        if (resume) await resume;
+        return id;
+      };
+      fonts.discardGeneration = id => {discarded.push(id); return nativeDiscard(id);};
+      await until(() => $('select[aria-label="Dialogue language"] option[value="Generator.txt"]'), 'Generated project opened');
+      select($('select[aria-label="Dialogue language"]'), 'Generator.txt');
+      const editor = await until(() => view()?.state.doc.toString().includes('{+INSERT}') && view(), 'Fixture first entry opened');
+      editor.dispatch({changes: {from: editor.state.doc.length, insert: 'T'}});
+      $('#problems-panel') || $('button[aria-controls="problems-panel"]').click();
+      const launch = () => [...document.querySelectorAll('#problems-panel button')].find(button => button.textContent === 'Font Generator');
+      const modal = () => $('dialog.font-generator[open]');
+      const field = label => [...modal().querySelectorAll('label')].find(element => element.firstChild?.textContent === label)
+        ?.querySelector('select, input, textarea');
+      const button = label => [...modal().querySelectorAll('button')].find(element => element.textContent === label);
+      const glyphs = () => modal().querySelector('.font-character-summary code')?.textContent ?? '';
+      const result = () => modal().querySelector('.font-result')?.textContent ?? '';
+      const open = async () => { (await until(launch, 'Open Font Generator from Problems')).click(); await until(modal, 'Font Generator opened'); };
+      await open();
+      check(field('Scope').value === 'language', 'Every opening defaults to Current Language File');
+      await until(() => field('Font').value === 'simplified-chinese', 'Effective FNT selects Simplified Chinese');
+      check([...field('Font').options].map(option => option.value).join(',') === 'simplified-chinese,japanese,korean,russian,custom',
+        'The selector has four Noto presets and Custom Font');
+      await until(() => glyphs().includes('T') && glyphs().includes('B') && glyphs().includes('𠀀'), 'Scan includes unsaved text and inserted dialogue');
+      check(!/[AV:]/.test(glyphs()), 'Mounted coverage and recognized emoji are excluded');
+      select(field('Scope'), 'entry');
+      await until(() => !glyphs().includes('B') && glyphs().includes('T') && glyphs().includes('𠀀'), 'Current Entry scans only this entry and its inserts');
+      select(field('Scope'), 'language');
+      await until(() => glyphs().includes('B'), 'Language scan restored');
+      check(downloads === 0 && button('Generate').disabled, 'Opening does not start a download');
+      button('Download font').click();
+      await until(() => modal().querySelector('progress')?.value === 3, 'Controlled download progress appears');
+      button('Cancel download').click();
+      await until(() => button('Retry download') && !button('Retry download').disabled, 'Cancelled download can be retried');
+      button('Retry download').click();
+      await until(() => downloads === 2 && button('Cancel download'), 'Explicit retry starts the transfer');
+      cached = true;
+      transfer = {state: 'ready'};
+      await until(() => !button('Generate').disabled && modal().textContent.includes('Ready offline'), 'Verified cache enables generation');
+      button('Generate').click();
+      await until(() => result().includes('2 glyphs staged.') && result().includes('Unsupported by this outline'), 'Supplement reports staged and unsupported characters');
+      check(presetRequests === 1 && last.request.characters.includes('B'), 'Preset request includes the deduplicated scan');
+      const supplement = new TextDecoder().decode(await fonts.readStagedAsset(last.id, 'Dialog/Fonts/chinese.fnt'));
+      check(supplement.includes('lineHeight="64" base="51"') && supplement.includes('id="131072"') && supplement.includes('id="84"') && !supplement.includes('id="86"'),
+        'Native stage preserves target metrics and skips existing glyphs');
+      const pageName = (await fonts.generationStatus(last.id)).pages[0];
+      const page = await fonts.readStagedAsset(last.id, 'Dialog/Fonts/' + pageName);
+      check(page.slice(0, 8).join(',') === '137,80,78,71,13,10,26,10' && supplement.includes('file="' + pageName + '"'),
+        'Staged PNG page is readable at the path recorded in the descriptor');
+      const bitmap = await until(() => modal().querySelector('.font-stage-preview canvas:not([hidden])'), 'Staged bitmap preview renders');
+      check(/A/.test(bitmap.getAttribute('aria-label')) && /T/.test(bitmap.getAttribute('aria-label')) &&
+        bitmap.getContext('2d').getImageData(0, 0, bitmap.width, bitmap.height).data.some((alpha, index) => index % 4 === 3 && alpha),
+      'Actual glyph bitmaps combine the existing and staged font');
+      button('Export ZIP').click();
+      await until(() => modal().textContent.includes('Font ZIP exported.'), 'ZIP export succeeds without writing to the mod');
+      button('Export ZIP').click();
+      await until(() => modal().textContent.includes('A file already exists at the ZIP destination.'), 'ZIP export refuses to overwrite');
+
+      select(field('Scope'), 'manual');
+      const manual = field('Characters');
+      const enter = (element, value) => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(element, value);
+        element.dispatchEvent(new Event('input', {bubbles: true}));
+      };
+      enter(manual, 'To');
+      await until(() => !button('Generate').disabled, 'Manual input is ready');
+      let release;
+      holdNext = new Promise(resolve => {release = resolve;});
+      last = undefined;
+      button('Generate').click();
+      await until(() => last && button('Cancel Generation'), 'Controlled generation is pending');
+      const stale = last.id;
+      enter(manual, 'W');
+      await until(() => glyphs() === 'W' && button('Generate'), 'Manual input invalidates a pending result');
+      release();
+      await until(() => discarded.includes(stale), 'Late native stage was discarded');
+      check(!result(), 'The stale stage is never shown');
+      holdNext = new Promise(resolve => {release = resolve;});
+      last = undefined;
+      button('Generate').click();
+      await until(() => last && button('Cancel Generation'), 'Generation can be cancelled');
+      const cancelled = last.id;
+      button('Cancel Generation').click();
+      release();
+      await until(() => discarded.includes(cancelled) && modal().textContent.includes('Font generation cancelled.'), 'Cancellation discards the native stage');
+      modal().querySelector('[aria-label="Close"]').click();
+      await open();
+      await until(() => field('Font').value === 'simplified-chinese' && modal().textContent.includes('Ready offline'), 'Cached font is reused on reopening');
+      check(field('Scope').value === 'language' && downloads === 2, 'Scope resets while the cache is preserved');
+
+      select(field('Mode'), 'standalone');
+      button('Choose Outline Font…').click();
+      await until(() => field('Collection Face')?.options.length === 2, 'Collection faces are listed from the local outline');
+      select(field('Collection Face'), '1');
+      type(field('Font Name'), 'Fixture New Font');
+      type(field('Logical Font Size'), '48');
+      select(field('Scope'), 'manual');
+      enter(field('Characters'), 'A𠀀🙂');
+      await until(() => !button('Generate').disabled, 'Standalone generation is ready');
+      button('Generate').click();
+      await until(() => result().includes('2 glyphs staged.') && result().includes('𠀀'), 'Selected collection face controls standalone glyph coverage');
+      check(last.request.mode.kind === 'standalone' && last.request.outline.faceIndex === 1, 'Standalone request carries the selected face');
+      const staged = await fonts.generationStatus(last.id);
+      const newFont = new TextDecoder().decode(await fonts.readStagedAsset(last.id, staged.virtualPath));
+      check(newFont.includes('face="Fixture New Font" size="48"') && !newFont.includes('id="131072"'), 'Standalone FNT carries the new face and size');
+      modal().querySelector('[aria-label="Close"]').click();
+      const missingInProblems = code => [...document.querySelectorAll('.problem-row')].some(row => row.textContent.includes(code));
+      const missingInPreview = code => [...document.querySelectorAll('.preview .diagnostics li')].some(note => note.textContent.includes(code));
+      await until(() => missingInProblems('U+0054') && missingInPreview('U+0054'), 'Problems and Preview show the unsaved missing T');
+      async function stageManual(text) {
+        await open();
+        select(field('Scope'), 'manual');
+        enter(field('Characters'), text);
+        await until(() => !button('Generate').disabled, 'Manual install candidate is ready');
+        button('Generate').click();
+        await until(() => result().includes('1 glyphs staged.'), 'One glyph staged for adding');
+        button('Add to Current Mod').click();
+        await until(() => button('Confirm Add'), 'Add requires a separate confirmation');
+      }
+      await stageManual('T');
+      check(modal().textContent.includes('Add a font descriptor'), 'Review identifies a new descriptor');
+      button('Cancel').click();
+      await until(() => !button('Confirm Add') && button('Export ZIP'), 'Cancellation returns to export choices');
+      button('Add to Current Mod').click();
+      await until(() => modal().textContent.includes('Add a font descriptor') && button('Confirm Add'), 'Cancelled review made no mod changes');
+      button('Confirm Add').click();
+      await until(() => !modal() && !missingInProblems('U+0054') && !missingInPreview('U+0054') &&
+        missingInProblems('U+20000') && missingInPreview('U+20000'),
+      'Add refreshes the actual Preview and Problems while leaving the other missing glyph');
+      check(view().state.doc.toString().endsWith('T'), 'Refresh preserves unsaved dialogue');
+      await stageManual('𠀀');
+      check(modal().textContent.includes('keep its glyphs and atlas pages'), 'Second review identifies a merge');
+      button('Confirm Add').click();
+      await until(() => !modal() && !missingInProblems('U+20000') && !missingInPreview('U+20000') &&
+        !missingInProblems('U+0054') && $('.preview canvas')?.dataset.previewEntry === 'FIRST',
+      'Merging the second glyph refreshes both views and preserves the first');
+      action('settings');
+      const appLanguage = await until(() => $('#app-language'), 'Open language settings');
+      select(appLanguage, 'zh-CN');
+      await until(() => document.documentElement.lang === 'zh-CN', 'Switch to Simplified Chinese');
+      appLanguage.closest('dialog').querySelector('.dialog-title button').click();
+      const localizedLauncher = await until(() => [...document.querySelectorAll('#problems-panel button')]
+        .find(button => button.textContent === '字体生成器'), 'Localized Font Generator action');
+      localizedLauncher.click();
+      await until(() => modal() && field('生成范围')?.value === 'language', 'Localized generator uses 生成范围 and defaults to language scope');
+      check(!modal().textContent.includes('命名范围'), 'Naming scope terminology stays out of the generator');
+      window.__celesteFunctionalResult = {ok: true, phase: 'Font Generator staging, bitmap Preview, ZIP, confirmed add and merge, draft retention, and refreshed missing glyphs'};
+      return;
+    }
     if (window.__celesteTestEmpty) {
       await until(spacingSetting, 'Fresh workspace opens initial settings');
       nativeKey('escape');
@@ -114,6 +302,167 @@
       return;
     }
     await until(view, 'Generated project did not open');
+    if (window.__celesteTestFontLab) {
+      const canvas = () => $('.preview canvas');
+      const openFont = async (language, id) => {
+        select($('select[aria-label="Dialogue language"]'), language + '.txt');
+        const entry = await until(() => $('[data-entry-id="' + id + '"]'), 'Open generated bitmap font');
+        entry.click();
+        await until(() => canvas()?.dataset.previewEntry === id, 'Preview draws ' + id);
+      };
+      function clickRightmostInk() {
+        const image = canvas(), {width, height} = image;
+        const bytes = image.getContext('2d').getImageData(0, 0, width, height).data;
+        const rect = image.getBoundingClientRect();
+        for (let x = width - 1; x >= 0; x--) {
+          for (let y = 64; y < 336; y++) {
+            const i = (y * width + x) * 4;
+            if (bytes[i] > 170 && bytes[i] === bytes[i + 1] && bytes[i] === bytes[i + 2] && bytes[i + 3]) {
+              image.dispatchEvent(new MouseEvent('click', {bubbles: true,
+                clientX: rect.left + (x + 0.5) * rect.width / width,
+                clientY: rect.top + (y + 0.5) * rect.height / height}));
+              return;
+            }
+          }
+        }
+        throw new Error('Generated bitmap font drew no ink');
+      }
+      const selected = () => {
+        const source = view();
+        const {from, to} = source.state.selection.main;
+        return source.state.sliceDoc(from, to);
+      };
+      const coverageUnknown = () => $('.problems-note')?.textContent.includes('coverage unavailable');
+      await openFont('Font Lab', 'LAB_EFFECT');
+      $('.problems-toggle').click();
+      await until(() => count() === 0 && !coverageUnknown() &&
+        !$('.preview .diagnostics')?.textContent.includes('Missing glyph'), 'Both successive supplements supply their glyphs');
+      clickRightmostInk();
+      await until(() => selected() === '🙂', 'The second supplement draws a whole selectable glyph at effect size');
+      await openFont('Font Lab', 'LAB_MISSING');
+      await until(() => count() === 1 && $('.problem-message')?.textContent.includes('U+10FFFD') &&
+        $('.preview .diagnostics li')?.textContent.includes('U+10FFFD'), 'Preview and Problems report the unsupported scalar');
+      await openFont('Font Lab Standalone', 'LAB_STANDALONE');
+      await until(() => count() === 0 && !coverageUnknown() &&
+        !$('.preview .diagnostics')?.textContent.includes('Missing glyph'), 'Standalone OTC face renders');
+      clickRightmostInk();
+      await until(() => selected() === '🙂', 'Selected collection face paints its supplementary glyph');
+      window.__celesteFunctionalResult = {ok: true, phase: 'generated AngelCode base, successive bitmap supplements, and standalone OTC face'};
+      return;
+    }
+    if (window.__celesteTestFonts) {
+      const canvas = () => $('.preview canvas');
+      const language = () => $('select[aria-label="Dialogue language"]');
+      const switchFont = async (name, id) => {
+        select(language(), name + '.txt');
+        const entry = await until(() => $('[data-entry-id="' + id + '"]'), 'Open font fixture ' + name);
+        entry.click();
+      };
+      const missing = () => [...document.querySelectorAll('.problem-message')].map(item => item.textContent);
+      const inkBounds = () => {
+        const {width, height} = canvas();
+        const pixels = canvas().getContext('2d').getImageData(0, 0, width, height).data;
+        const bounds = [];
+        let glyph;
+        for (let x = 0; x < width; x++) {
+          let top = Infinity, bottom = -Infinity;
+          for (let y = 64; y < 336; y++) {
+            const i = (y * width + x) * 4;
+            if (pixels[i] > 170 && pixels[i] === pixels[i + 1] && pixels[i] === pixels[i + 2] && pixels[i + 3]) {
+              top = Math.min(top, y);
+              bottom = y;
+            }
+          }
+          if (!Number.isFinite(top)) {
+            glyph = undefined;
+          } else if (!glyph) {
+            glyph = {left: x, right: x, top, bottom};
+            bounds.push(glyph);
+          } else {
+            glyph.right = x;
+            glyph.top = Math.min(glyph.top, top);
+            glyph.bottom = Math.max(glyph.bottom, bottom);
+          }
+        }
+        return bounds;
+      };
+      $('.problems-toggle').click();
+      await switchFont('Font Check', 'FONT_CHECK');
+      await until(() => canvas()?.dataset.previewEntry === 'FONT_CHECK', 'Authored custom face renders');
+      await until(() => missing().length === 1 && missing()[0].includes('U+0044') &&
+        $('.preview .diagnostics li')?.textContent.includes('U+0044'), 'Preview and Problems agree that the alternate-path glyph is missing');
+
+      const starts = inkBounds().map(glyph => glyph.left);
+      check(starts.length === 5 && starts.slice(1).every((x, i) => x - starts[i] === 24),
+        'Expected ink from all five winning bitmap glyphs and the dependency advance for A. Starts: ' + starts);
+
+      for (const [name, error] of [['Missing', 'Bitmap page missing'], ['Corrupt', 'Cannot load bitmap page'],
+        ['Bounds', 'out of bounds']]) {
+        await switchFont(name, 'FONT_' + name.toUpperCase());
+        await until(() => $('.preview-empty')?.textContent.includes(error) &&
+          $('.preview-empty')?.textContent.includes(name + '.png') &&
+          $('.problems-note')?.textContent.includes('Bitmap font coverage unavailable'),
+        'Preview and Problems reject the ' + name.toLowerCase() + ' page');
+        check(missing().length === 0, 'Invalid pages must leave coverage unknown');
+      }
+      await switchFont('Font Check', 'FONT_CHECK');
+      await until(() => canvas()?.dataset.previewEntry === 'FONT_CHECK' && missing()[0]?.includes('U+0044'),
+        'A broken face leaves the valid face usable');
+
+      await switchFont('Unicode Check', 'UNICODE_CHECK');
+      await until(() => canvas()?.dataset.previewEntry === 'UNICODE_CHECK' &&
+        missing().length === 1 && missing()[0].includes('U+20BB7'), 'Authored fractional font and one missing code point');
+      const notes = [...document.querySelectorAll('.preview .diagnostics li')].filter(note => note.textContent.includes('Missing glyph'));
+      check(notes.length === 1 && notes[0].textContent.includes('U+20BB7'), 'Preview and Problems agree on supplementary coverage');
+      const expectedInk = (requested, effectBucket, effectWidth, effectDy) => {
+        const ink = inkBounds();
+        const scale = requested / 64, effectScale = requested * 1.5 / effectBucket;
+        // The 64px layout bucket gives advances 36, 44 and 20×1.5. Its
+        // line height determines both the baseline and the 1.5× line box.
+        const left = (1800 - 110) / 2, top = 200 - 64 * 1.5 / 2;
+        const geometry = [[left, top + 15 * scale, 8 * scale], [left + 36 + 2 * scale, top + 20 * scale, 12 * scale],
+          [left + 80 + (effectBucket === 64 ? 2 : 3) * effectScale, top + effectDy * effectScale, effectWidth * effectScale]];
+        check(ink.length === 3 && ink.every((glyph, i) => {
+          const [x, y, width] = geometry[i];
+          return Math.abs(glyph.left - x) <= 1 && Math.abs(glyph.top - y) <= 1 &&
+            Math.abs(glyph.right - glyph.left + 1 - width) <= 2;
+        }), 'Unexpected bitmap geometry at ' + requested + ': ' + JSON.stringify({ink, geometry}));
+        return ink;
+      };
+      const [, glyph] = expectedInk(40.5, 64, 6, 25);
+      const rect = canvas().getBoundingClientRect();
+      canvas().dispatchEvent(new MouseEvent('click', {bubbles: true,
+        clientX: rect.left + rect.width * (glyph.left + glyph.right) / (2 * canvas().width),
+        clientY: rect.top + rect.height * (glyph.top + glyph.bottom) / (2 * canvas().height)}));
+      await until(() => {
+        const source = view(), {from, to} = source.state.selection.main;
+        return to - from === 2 && source.state.sliceDoc(from, to) === '𠀀';
+      }, 'Clicking the rendered glyph selects both UTF-16 code units');
+
+      document.querySelectorAll('.segmented button')[1].click();
+      const visual = await until(() => $('.visual-pane .cm-content')?.cmTile?.root?.view, 'Open supplementary text in Visual Mode');
+      const at = visual.state.doc.toString().lastIndexOf('𠀀');
+      visual.focus();
+      await until(() => visual.hasFocus, 'Focus the Visual editor for page synchronization');
+      const selectionType = visual.state.selection.constructor;
+      // The zero-width page header shares the glyph's UTF-16 offset. Use the
+      // forward caret association that a move into the new page supplies.
+      visual.dispatch({selection: selectionType.create([selectionType.cursor(at, 1)])});
+      await until(() => $('.preview .panel-meta').textContent.endsWith('2 / 2'),
+        'Visual caret opens the page starting with the glyph at ' + at + ' (' + visual.state.selection.main.head +
+        ', association ' + visual.state.selection.main.assoc + ')');
+      const next = visual.moveByChar(visual.state.selection.main, true);
+      check(next.head === at + 2, 'A Visual caret step must cross the entire supplementary glyph');
+      visual.dispatch({selection: selectionType.create([next])});
+      check($('.preview .panel-meta').textContent.endsWith('2 / 2'), 'Caret stays on the same preview page after the glyph');
+
+      await switchFont('Unicode Inherited', 'UNICODE_INHERITED');
+      await until(() => canvas()?.dataset.previewEntry === 'UNICODE_INHERITED' && missing().length === 0,
+        'Authored font size overrides a dependency text header');
+      expectedInk(48.5, 96, 14, 4);
+      window.__celesteFunctionalResult = {ok: true, phase: 'Everest font resolution, invalid pages, supplementary selection, and fractional layout and effect buckets'};
+      return;
+    }
     await until(() => $('.preview canvas')?.dataset.previewEntry === 'FIRST', 'First entry did not render');
     check(!$('#problems-panel') && $('.problems-toggle'), 'Problems must start collapsed');
     if (window.__celesteTestRestart) {

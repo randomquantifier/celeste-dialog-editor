@@ -55,6 +55,10 @@ for (const name of JSON.parse(await readFile('src-tauri/.renderer-packages.json'
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   npm.push(await collect('npm', name, pkg.version, pkg.license, pkg.repository, root));
 }
+const freetype = 'src-tauri/native/freetype';
+const pin = JSON.parse(await readFile(join(freetype, 'source.json'), 'utf8'));
+const freetypeNotice = await collect('native', 'freetype', pin.version, 'FTL', pin.archive, freetype, 'FTL.TXT');
+const native = [{...freetypeNotice, sha256: pin.sha256}];
 rust.sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
-await writeFile(join(output, 'inventory.json'), JSON.stringify({target, rust, npm}, null, 2) + '\n');
-console.log(`Collected notices for ${rust.length} Rust crates and ${npm.length} bundled JavaScript packages (${target}).`);
+await writeFile(join(output, 'inventory.json'), JSON.stringify({target, rust, npm, native}, null, 2) + '\n');
+console.log(`Collected notices for ${rust.length} Rust crates, ${npm.length} bundled JavaScript packages, and FreeType (${target}).`);

@@ -11,7 +11,7 @@ export type Pack = PackMetadata & {assets: Map<string, string>; read: (name: str
 const describeError = (error: unknown) => String(error);
 const maxFile = 80 * 1024 * 1024;
 const metadata = /^everest\.ya?ml$/i;
-const asset = /^(?:Dialog\/(?:[^/]+\.txt|Fonts\/.+\.(?:fnt|png))|Graphics\/(?:(?:[^/]+\/)*Portraits\.xml|Atlases\/(?:Portraits|Gui\/emoji)\/.+\.png))$/i;
+const asset = /^(?:Dialog\/(?:[^/]+\.txt|.+\.(?:fnt|png))|Graphics\/(?:(?:[^/]+\/)*Portraits\.xml|Atlases\/(?:Portraits|Gui\/emoji)\/.+\.png|Atlases\/Gui\/[^/]+\.png))$/i;
 export const validAssetName = (name: string) => !/[\\\0:]/.test(name) && name.split('/').every(part => part && part !== '.' && part !== '..');
 
 export function parseModules(text: string): Module[] {
@@ -108,8 +108,8 @@ async function folderAssets(path: string) {
       if (item.isFile() && asset.test(name) && !assets.has(name.toLowerCase())) assets.set(name.toLowerCase(), name);
     }
   }
-  await Promise.all([walk('Dialog', false), walk('Dialog/Fonts', true),
-    walk('Graphics', true), walk('Graphics/Atlases/Portraits', true), walk('Graphics/Atlases/Gui/emoji', true)]);
+  await Promise.all([walk('Dialog', true), walk('Graphics', true), walk('Graphics/Atlases/Portraits', true),
+    walk('Graphics/Atlases/Gui', false), walk('Graphics/Atlases/Gui/emoji', true)]);
   return {assets, async read(name: string) {
     const file = assets.get(name.toLowerCase());
     if (!file) return;
