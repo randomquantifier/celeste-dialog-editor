@@ -17,7 +17,7 @@ Build the local application with the [Milestone 1 build command](tauri-milestone
 The pinned oracle is Electron commit `562365c8b0116e9343427c66e5793314385db49b`. The [parity harness](../tests/resource-parity.mjs) checks that the oracle source files match that revision. It compares ordered layers and warnings, asset membership and SHA-256 hashes, language source IDs, and dependency payload order and hashes. Installed discovery logs are displayed separately so library-specific diagnostics can be reviewed.
 
 ```sh
-node tests/resource-parity.mjs /path/to/Content /path/to/Mods/SecretSantaCollab2026
+CELESTE_TEST_REAL=1 node tests/resource-parity.mjs /path/to/Content /path/to/Mods/SecretSantaCollab2026
 cargo test --release --locked --manifest-path src-tauri/Cargo.toml
 ```
 

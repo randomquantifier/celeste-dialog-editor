@@ -1,8 +1,11 @@
 [package]
 name = "celeste-dialog-tauri"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 license = "MIT"
+
+[features]
+functional-test = ["dep:objc2-app-kit", "dep:objc2-foundation"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -27,6 +30,10 @@ tokio = { version = "1", features = ["sync"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSGraphicsContext", "NSMenu", "NSWindow"], optional = true }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

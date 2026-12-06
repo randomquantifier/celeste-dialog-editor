@@ -1,6 +1,6 @@
 import {buildRename, planRename} from './rename.ts';
 import type {RenameChange, RenameIds} from './rename.ts';
-import {RenameEntry, RenameMenu} from './rename-entry.tsx';
+import {DeleteEntries, EntryMenu, RenameEntry} from './rename-entry.tsx';
 import type {RenameReview} from './rename-entry.tsx';
 import {diagnostic, setInterfaceLanguage, t} from './language.ts';
 import {defaultAppearance, selectedTheme} from '../theme.ts';
@@ -16,7 +16,7 @@ import {createRoot} from 'react-dom/client';
 import type {EditorView} from '@codemirror/view';
 import type {Origin, PreviewContext} from '../core/dialogue.ts';
 import type {EditorBridge, Preferences, ProjectInfo, ProjectPaths} from '../shared.ts';
-import {applyEditorRename, EditorPane, rememberEditor} from './editor.tsx';
+import {applyEditorRename, detachEntryHistories, EditorPane, rememberEditor, restoreEntryHistories} from './editor.tsx';
 import type {FormatChoices} from './editor.tsx';
 import {AuthorToolbar} from './authoring.tsx';
 import type {ReferenceLibrary} from './reference-picker.tsx';
@@ -31,10 +31,20 @@ import type {WidgetSelection} from './widget-editor.tsx';
 import type {PreviewLayout} from './preview.tsx';
 import {PreviewPane} from './preview.tsx';
 import {LanguageSession, validateNewId} from './session.ts';
-import {cleanError, Icon, ProjectSettings, Separator} from './ui.tsx';
+import {cleanError, Icon, ProjectSettings, ReadOnlyDefinition, Separator} from './ui.tsx';
 import {rowTop, useVirtualRows} from './virtual-rows.ts';
 import {recordTiming} from '../core/performance.ts';
 import {useVisualDiagnostics} from './visual-diagnostics.tsx';
+import {ProblemsDock} from './problems.tsx';
+import {applyPunctuationFix, applySpacingFix} from './punctuation.ts';
+import {spacingWarnings} from '../core/ascii-spacing.ts';
+import {defaultTranslations, ruleEnabled} from '../core/diagnostics.ts';
+import type {DiagnosticSettings, Finding, TextFinding, TranslationSettings} from '../core/diagnostics.ts';
+import {DialogueDocument} from '../core/document.ts';
+import {commandWarnings, missingTranslation} from '../core/structural-diagnostics.ts';
+import type {FontCoverageLookup} from '../core/glyphs.ts';
+import {punctuationWarnings} from '../core/punctuation.ts';
+import {EntryProblems} from './diagnostics.ts';
 import {version} from '../../package.json';
 import './styles.css';
 
@@ -44,6 +54,7 @@ type Slot = 0 | 1;
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 const mac = /mac/i.test(navigator.platform);
 const label = (file: string) => file.replace(/\.txt$/i, '');
+const punctuationPreference = 'check-full-width-punctuation';
 
 type RenameDraft = {
   id: string; file: string; name: string; all: boolean; update: boolean; error: string;
@@ -51,12 +62,52 @@ type RenameDraft = {
 };
 type RenameAction = {kind: 'rename'; ids: RenameIds; changes: RenameChange[]};
 type ReorderAction = {kind: 'reorder'; session: LanguageSession; before: string[]; after: string[]};
-type ExplorerAction = RenameAction | ReorderAction;
+type DeleteAction = {kind: 'delete'; session: LanguageSession; ids: string[]; prior: string; next: string;
+  history: ReturnType<typeof detachEntryHistories>} & ReturnType<LanguageSession['planDeletion']>;
+type ExplorerAction = RenameAction | ReorderAction | DeleteAction;
 
 function App() {
   const [language, setLanguage] = useState<UiLanguage>('en');
   const [languageError, setLanguageError] = useState('');
+  const [checkPunctuation, setCheckPunctuation] = useState(() => {
+    try {return localStorage.getItem(punctuationPreference) !== 'off';}
+    catch {return true;}
+  });
+  const spacingPreference = 'check-ascii-punctuation-spacing';
+  const glyphPreference = 'check-missing-glyphs';
+  const [checkSpacing, setCheckSpacing] = useState(() => {
+    try {return localStorage.getItem(spacingPreference) === 'on';}
+    catch {return false;}
+  });
+  const [checkGlyphs, setCheckGlyphs] = useState(() => {
+    try {return localStorage.getItem(glyphPreference) !== 'off';}
+    catch {return true;}
+  });
+  const [structural, setStructural] = useState(() => {
+    try {return {commands: localStorage.getItem('validate-commands') !== 'off', duplicates: localStorage.getItem('check-duplicate-ids') !== 'off'};}
+    catch {return {commands: true, duplicates: true};}
+  });
+  const diagnosticSettings = useMemo<DiagnosticSettings>(() =>
+    ({fullWidth: checkPunctuation, spacing: checkSpacing, glyphs: checkGlyphs, ...structural}), [checkPunctuation, checkSpacing, checkGlyphs, structural]);
+  const [fontCoverage, setFontCoverage] = useState<{projectId: string; lookup: FontCoverageLookup | null}>();
+  const onFontCoverage = useCallback((projectId: string, lookup: FontCoverageLookup | null) => {
+    setFontCoverage({projectId, lookup});
+  }, []);
   const [project, setProject] = useState<ProjectInfo>();
+  const translationKey = project && 'translation-diagnostics:' + project.paths.mod;
+  const [translationChange, setTranslationChange] = useState<{key: string; settings: TranslationSettings}>();
+  const translations = useMemo<TranslationSettings>(() => {
+    if (!translationKey) return defaultTranslations;
+    if (translationChange?.key === translationKey) return translationChange.settings;
+    try {
+      const value = JSON.parse(localStorage.getItem(translationKey) ?? 'null');
+      if (typeof value?.reference === 'string' && Array.isArray(value.targets)) return {
+        enabled: value.enabled === true, reference: value.reference,
+        targets: [...new Set<string>(value.targets.filter((file: unknown) => typeof file === 'string'))],
+      };
+    } catch { /* An unavailable preference leaves translation checks off. */ }
+    return defaultTranslations;
+  }, [translationKey, translationChange]);
   const [preferences, setPreferences] = useState<Preferences>({recent: [], context: {}});
   const [appearance, setAppearance] = useState(defaultAppearance);
   const appearanceRequest = useRef(0);
@@ -77,9 +128,14 @@ function App() {
   const [filter, setFilter] = useState('');
   const [focusRequest, focusEntry] = useState('');
   const [adding, setAdding] = useState(false);
+  const newIdInput = useRef<HTMLInputElement>(null);
+  const newIdButton = useRef<HTMLButtonElement>(null);
   const [newId, setNewId] = useState('');
   const [renameDraft, setRenameDraft] = useState<RenameDraft>();
-  const [renameMenu, setRenameMenu] = useState<{id: string; x: number; y: number}>();
+  const [entryMenu, setEntryMenu] = useState<{id: string; ids: string[]; x: number; y: number}>();
+  const [selection, setSelection] = useState<{ids: ReadonlySet<string>; anchor: string}>();
+  const [deletion, setDeletion] = useState<{ids: string[]; file: string; session: LanguageSession;
+    skipped: number; inherited: number; anchor: string}>();
   const renameRequest = useRef(0);
   const explorerHistory = useRef<{undo: ExplorerAction[]; redo: ExplorerAction[]}>({undo: [], redo: []});
   const [draggedId, setDraggedId] = useState<string>();
@@ -117,9 +173,16 @@ function App() {
     previewPage: shownPage + 1, requestedPage: pageRequest && pageRequest.page + 1});
   const sessionMap = useRef(new Map<string, LanguageSession>());
   const languageRequest = useRef([0, 0]);
+  const problemsRequest = useRef(0);
+  const liveProblems = useMemo(() => [new EntryProblems(), new EntryProblems()] as const, []);
+  const [problemsOpen, setProblemsOpen] = useState(false);
+  const [problemTarget, setProblemTarget] = useState<{
+    finding: TextFinding; fix: boolean; slot: Slot; session: LanguageSession; projectId: string;
+  }>();
+  const [definitionView, setDefinitionView] = useState<{file: string; id: string; line: number; text: string}>();
+  const problemPage = useRef<{view: EditorView; slot: Slot; anchor: number; head: number}>(undefined);
   const activeProject = useRef<string | undefined>(undefined);
   const fileMenu = useRef<HTMLDetailsElement>(null);
-  const [nativeFileReady, setNativeFileReady] = useState(false);
   const shortcuts = useMemo(() => preferences.shortcuts ?? {}, [preferences.shortcuts]);
   const previewContext = useMemo(() => ({
     ...context, playerName: context.playerName || 'Madeline',
@@ -131,6 +194,9 @@ function App() {
   const otherSlot = active === 0 ? 1 : 0;
   const other = sessions[otherSlot];
   const filename = languages[active];
+  const loadedSources = sessionMap.current;
+  const problemSources = useMemo(() => new Map(loadedSources),
+    [loadedSources, loadedSources.size, sessions[0], sessions[1]]);
   const dirtyCount = [...sessionMap.current.values()].filter(item => item.dirty).length;
   const primaryIds = sessions[0]?.entryIds();
   const secondaryIds = sessions[1]?.entryIds();
@@ -141,6 +207,10 @@ function App() {
   }, [primaryIds, secondaryIds]);
   const visible = useMemo(() => [...entries.values()].filter(id => id.toLowerCase().includes(filter.trim().toLowerCase())),
     [entries, filter]);
+  useLayoutEffect(() => {
+    setSelection(undefined);
+    setEntryMenu(undefined);
+  }, [filter, languages[0], languages[1], filename, project?.id]);
   const renameIndex = renameDraft ? visible.findIndex(id => id.toLowerCase() === renameDraft.id.toLowerCase()) : -1;
   const explorer = useVirtualRows(visible.length, renameIndex);
   const mounted = visible.slice(explorer.first, explorer.last);
@@ -279,6 +349,7 @@ function App() {
     setAdding(false);
     syncDirty();
     status('');
+    return selected;
   }
 
   async function activate(paths: ProjectPaths, nextContext: PreviewContext, keepDrafts = false) {
@@ -481,12 +552,14 @@ function App() {
     if (!file) return;
     renameRequest.current++;
     dismissWidget();
-    setRenameMenu(undefined);
+    setEntryMenu(undefined);
+    setSelection(undefined);
     setEntryId(id);
     setRenameDraft({id, file, name: id, all: Boolean(languages[1]), update: false, error: ''});
   }
 
   function applyRename(action: RenameAction, reverse: boolean) {
+    setSelection(undefined);
     for (const [slot, ref] of views.entries()) {
       const mounted = sessions[slot];
       if (ref.current && mounted?.document.getEntry(entryId)) rememberEditor(mounted, entryId, ref.current);
@@ -505,6 +578,85 @@ function App() {
     focusEntry(id);
   }
 
+  function pickEntry(id: string, toggle = false, range = false) {
+    if (busy || saving) return;
+    const key = id.toLowerCase();
+    if (!toggle && !range) {
+      cancelRename();
+      setSelection(undefined);
+      setEntryId(id);
+      return;
+    }
+    const anchor = selection?.anchor ?? entryId.toLowerCase();
+    const start = visible.findIndex(item => item.toLowerCase() === anchor);
+    if (range && start >= 0) {
+      const end = visible.indexOf(id);
+      const members = visible.slice(Math.min(start, end), Math.max(start, end) + 1).map(item => item.toLowerCase());
+      setSelection({ids: new Set(members), anchor});
+    } else {
+      const ids = new Set(selection?.ids ?? (start >= 0 ? [anchor] : []));
+      if (toggle && ids.has(key)) ids.delete(key);
+      else ids.add(key);
+      setSelection({ids, anchor: key});
+    }
+  }
+
+  function requestDeletion(menu: NonNullable<typeof entryMenu>) {
+    setEntryMenu(undefined);
+    if (!session || busy || saving) return;
+    const ids = menu.ids.filter(id => session.document.getEntry(id));
+    if (!ids.length) {status('No selected IDs are authored in the active language.', true); focusEntry(menu.id); return;}
+    if (ids.some(id => session.document.duplicateIndices.has(id))) {
+      status('Resolve duplicate definitions before deleting these IDs.', true);
+      focusEntry(menu.id);
+      return;
+    }
+    const inherited = ids.filter(id => session.vanilla?.getEntry(id) || session.dependencies.some(layer => layer.getEntry(id))).length;
+    setDeletion({ids, file: filename, session, skipped: menu.ids.length - ids.length, inherited, anchor: menu.id});
+  }
+
+  function applyDeletion(action: DeleteAction, reverse: boolean) {
+    for (const [slot, ref] of views.entries()) {
+      if (sessions[slot] === action.session && ref.current && action.session.document.getEntry(entryId)) {
+        rememberEditor(action.session, entryId, ref.current);
+      }
+    }
+    if (reverse) restoreEntryHistories(action.session, action.history);
+    else action.history = detachEntryHistories(action.session, action.ids);
+    action.session.applyStructure(reverse ? action.before : action.after, reverse ? action.backward : action.forward,
+      undefined, reverse ? action.ranges : undefined);
+    setSelection(undefined);
+    dismissWidget();
+    const currentDeleted = !reverse && action.ids.includes(entryId.toLowerCase());
+    if (session === action.session && (reverse || currentDeleted)) {
+      const id = reverse ? action.prior : action.next;
+      setEntryId(id);
+      if (id) {
+        if (!id.toLowerCase().includes(filter.trim().toLowerCase())) setFilter('');
+        focusEntry(id);
+      } else requestAnimationFrame(() => newIdButton.current?.focus());
+    }
+    changed();
+  }
+
+  function confirmDeletion() {
+    if (!deletion || deletion.session !== session || deletion.file !== filename || busy || saving) return;
+    if (views.some(({current}) => current?.composing || current?.compositionStarted)) return;
+    setDeletion(undefined);
+    try {
+      const plan = session.planDeletion(deletion.ids);
+      const order = [...entries.values()];
+      const at = order.findIndex(id => id.toLowerCase() === entryId.toLowerCase());
+      const remaining = (id: string) => !deletion.ids.includes(id.toLowerCase());
+      const next = order.slice(at + 1).find(remaining) ?? order.slice(0, Math.max(at, 0)).findLast(remaining)
+        ?? (other?.document.getEntry(entryId) ? entryId : other?.entryIds()[0] ?? '');
+      const action: DeleteAction = {kind: 'delete', session, ids: deletion.ids, prior: entryId, next, history: new Map(), ...plan};
+      applyDeletion(action, false);
+      recordExplorerAction(action);
+      if (entryId && !deletion.ids.includes(entryId.toLowerCase())) focusEntry(entryId);
+    } catch (error) {status(cleanError(error), true);}
+  }
+
   function recordExplorerAction(action: ExplorerAction) {
     const history = explorerHistory.current;
     history.undo.push(action);
@@ -518,6 +670,8 @@ function App() {
     const current = direction === 'undo' ? 'after' : 'before';
     if (action.kind === 'rename') {
       if (action.changes.every(change => change.session.document.text === change[current].text)) return action;
+    } else if (action.kind === 'delete') {
+      if (action.session.document.text === action[current].text) return action;
     } else {
       const ids = action[current];
       const members = new Set(ids);
@@ -530,6 +684,7 @@ function App() {
     const action = explorerAction(direction);
     if (!action) return false;
     if (action.kind === 'rename') applyRename(action, direction === 'undo');
+    else if (action.kind === 'delete') applyDeletion(action, direction === 'undo');
     else {
       action.session.reorder(direction === 'undo' ? action.before : action.after);
       changed();
@@ -620,9 +775,11 @@ function App() {
   useEffect(() => {
     function keyboard(event: KeyboardEvent) {
       if (event.key === 'Escape' && fileMenu.current?.open) fileMenu.current.open = false;
-      if (event.isComposing) return;
+      if (event.isComposing || definitionView || deletion) return;
       const mod = mac ? event.metaKey : event.ctrlKey;
       const key = event.key.toLowerCase();
+      // AppKit can consume a key equivalent before WKWebView receives it. A key
+      // that does reach the window needs a renderer action or native fallthrough.
       if (mod && !(mac ? event.ctrlKey : event.metaKey) && !event.altKey) {
         const zoom = key === '+' || key === '=' ? 1 : key === '-' ? -1 : key === '0' && !event.shiftKey ? 0 : undefined;
         const open = key === 'o' && !event.shiftKey;
@@ -630,7 +787,7 @@ function App() {
           event.preventDefault();
           event.stopPropagation();
           if (!event.repeat) {
-            if (open) {if (!nativeFileReady) runFileAction('open');}
+            if (open) runFileAction('open');
             else if (zoom !== undefined) {
               const next = stepUiScale(pendingScale.current, zoom);
               if (next !== pendingScale.current || scaleError) changeUiScale(next);
@@ -640,12 +797,24 @@ function App() {
         }
       }
       if (settingsOpen || widgetEdit || document.querySelector('.command-picker[open]')) return;
+      if (adding && !entryMenu && key === 'escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        cancelNewId();
+        return;
+      }
+      if (mod && key === 't' && !event.altKey && !event.shiftKey && !(mac ? event.ctrlKey : event.metaKey)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat && !views.some(({current}) => current?.composing || current?.compositionStarted)) runFileAction('new-id');
+        return;
+      }
       const undoDirection = mod && key === 'z' ? (event.shiftKey ? 'redo' : 'undo')
         : (!mac && mod && key === 'y' ? 'redo' : undefined);
       if (undoDirection && !event.altKey && event.target instanceof Element) {
         const action = explorerAction(undoDirection);
         const id = action?.kind === 'rename' ? action.ids[undoDirection === 'undo' ? 'to' : 'from'] : undefined;
-        if (action && (event.target.closest('.entry-list') ||
+        if (action && (event.target.closest('.entry-list, .explorer-actions') ||
             (event.target.closest('.cm-content') && entryId === id))) {
           event.preventDefault();
           event.stopPropagation();
@@ -653,11 +822,13 @@ function App() {
           return;
         }
       }
-      const settings = mod && key === ',';
-      if (!(mod && key === 's') && key !== 'f5' && !settings) return;
+      const fileModifier = mod && (!mac || (!event.ctrlKey && !event.altKey));
+      const settings = fileModifier && key === ',' && (!mac || !event.shiftKey);
+      const reload = key === 'f5' && (!mac || !(event.metaKey || event.ctrlKey || event.altKey || event.shiftKey));
+      if (!(fileModifier && key === 's') && !reload && !settings) return;
       event.preventDefault();
-      if (event.repeat || nativeFileReady) return;
-      runFileAction(settings ? 'settings' : key === 'f5' ? 'reload' : event.shiftKey ? 'save-all' : 'save');
+      if (mac) event.stopPropagation();
+      if (!event.repeat) runFileAction(settings ? 'settings' : reload ? 'reload' : event.shiftKey ? 'save-all' : 'save');
     }
     window.addEventListener('keydown', keyboard, true);
     const nativeAction = (event: Event) => runFileAction((event as CustomEvent<string>).detail);
@@ -668,11 +839,11 @@ function App() {
     };
   });
 
-  function create(id: string, slot: Slot) {
-    const target = sessions[slot];
+  function create(id: string, slot: Slot, target = sessions[slot]) {
     if (!target) return;
     try {
       target.add(id, entryId);
+      setSelection(undefined);
       setActive(slot);
       setAdding(false);
       setNewId('');
@@ -680,6 +851,22 @@ function App() {
       setEntryId(id);
       changed();
     } catch (error) {status(cleanError(error), true);}
+  }
+
+  function openNewId() {
+    if (views.some(({current}) => current?.composing || current?.compositionStarted)) return;
+    cancelRename();
+    if (adding) newIdInput.current?.focus();
+    else {
+      setNewId('');
+      setAdding(true);
+    }
+  }
+
+  function cancelNewId() {
+    setAdding(false);
+    setNewId('');
+    newIdButton.current?.focus();
   }
 
   function cursor() {
@@ -702,6 +889,114 @@ function App() {
     view.focus();
   }
 
+  async function openProblem(finding: Finding, fix: boolean, definition = 0) {
+    if (!project || !ruleEnabled(finding.rule, diagnosticSettings, translations) || busy || saving) return;
+    if (views.some(({current}) => current?.composing || current?.compositionStarted)) return;
+    const request = ++problemsRequest.current;
+    problemPage.current = undefined;
+    const current = () => request === problemsRequest.current && activeProject.current === project.id;
+    const stale = () => status('This problem has changed. Select an updated result.', true);
+    async function authored(file: string) {
+      const loaded = sessionMap.current.get(file);
+      if (loaded) return loaded.snapshot();
+      const {sourceId, bytes} = await window.editor.readLanguage(project!.id, file);
+      return sessionMap.current.get(file)?.snapshot() ?? DialogueDocument.fromBytes(sourceId, bytes);
+    }
+    let file = finding.language;
+    try {
+      if (finding.rule === 'duplicate-dialogue-id') {
+        const document = await authored(file);
+        if (!current()) return;
+        const indices = document.duplicateIndices.get(finding.id.toLowerCase());
+        if (!indices || indices.length !== finding.indices.length || indices.some((index, i) => index !== finding.indices[i])) return stale();
+        const entry = document.entries[indices[definition]];
+        if (!entry) return stale();
+        if (definition !== indices.length - 1) {
+          const start = Math.max(document.text.lastIndexOf('\n', entry.key.from - 1), document.text.lastIndexOf('\r', entry.key.from - 1)) + 1;
+          setDefinitionView({file, id: entry.id, line: document.text.slice(0, start).split(/\r\n|\r|\n/).length,
+            text: document.text.slice(start, entry.body.to)});
+          return;
+        }
+      } else if (finding.rule === 'missing-translation') {
+        if (finding.reference !== translations.reference || !translations.targets.includes(file)) return stale();
+        const [reference, translated] = await Promise.all([authored(finding.reference), authored(file)]);
+        if (!current()) return;
+        const entry = reference.getEntry(finding.id);
+        if (!entry || !missingTranslation(finding.reference, entry, file, translated)) return stale();
+        if (!fix) file = finding.reference;
+      }
+    } catch (error) {
+      if (current()) status(cleanError(error), true);
+      return;
+    }
+    const shown = languages.indexOf(file);
+    const slot: Slot = shown === 0 || shown === 1 ? shown : active;
+    const target = shown >= 0 ? sessionMap.current.get(file) : await chooseLanguage(project, file, slot);
+    if (!target || !current()) return;
+    if (finding.rule === 'duplicate-dialogue-id' || finding.rule === 'missing-translation') {
+      if (finding.rule === 'missing-translation' && fix) {
+        if (target.document.getEntry(finding.id)) return stale();
+        create(finding.id, slot, target);
+      } else {
+        const entry = target.document.getEntry(finding.id);
+        if (!entry) return stale();
+        cancelRename();
+        dismissWidget();
+        setActive(slot);
+        setFilter('');
+        setEntryId(entry.id);
+      }
+      return;
+    }
+    if (!target.document.getEntry(finding.id) || target.projection(finding.id).text !== finding.body) {
+      return stale();
+    }
+    cancelRename();
+    dismissWidget();
+    setActive(slot);
+    setEntryId(finding.id);
+    setProblemTarget({finding, fix, slot, session: target, projectId: project.id});
+  }
+
+  useLayoutEffect(() => {
+    if (!problemTarget) return;
+    const {finding, fix, slot, session: target, projectId} = problemTarget;
+    setProblemTarget(undefined);
+    const view = views[slot].current;
+    if (!ruleEnabled(finding.rule, diagnosticSettings) || activeProject.current !== projectId || target !== sessions[slot] ||
+        entryId !== finding.id || !view || view.composing || view.compositionStarted) return;
+    const body = view.state.doc.toString();
+    if (body !== finding.body) return;
+    const candidates = finding.rule === 'full-width-punctuation' ? punctuationWarnings(finding.language, finding.id, body)
+      : finding.rule === 'ascii-punctuation-spacing' ? spacingWarnings(finding.language, finding.id, body)
+      : finding.rule === 'command-validation' ? commandWarnings(finding.id, body) : [finding];
+    const warning = candidates.find(item => item.from === finding.from && item.to === finding.to);
+    if (!warning) return;
+    view.focus();
+    view.dispatch({selection: {anchor: warning.from, head: warning.to}, scrollIntoView: true});
+    if (fix && warning.rule === 'full-width-punctuation') applyPunctuationFix(view, [warning]);
+    if (fix && warning.rule === 'ascii-punctuation-spacing') applySpacingFix(view, warning);
+    if (mode === 'visual') {
+      const {anchor, head} = view.state.selection.main;
+      problemPage.current = {view, slot, anchor, head};
+    }
+  }, [problemTarget]);
+
+  useEffect(() => {
+    const pending = problemPage.current;
+    if (!pending || mode !== 'visual') return;
+    const {view, slot, anchor, head} = pending;
+    const selected = view.state.selection.main;
+    if (views[slot].current !== view || !view.hasFocus || selected.anchor !== anchor || selected.head !== head) {
+      problemPage.current = undefined;
+      return;
+    }
+    const target = sessions[slot];
+    if (!layouts.some(item => item.session === target && item.snapshot === target?.document && item.id === entryId)) return;
+    problemPage.current = undefined;
+    editorSelection(slot, view);
+  }, [layouts, problemTarget, mode]);
+
   function closeMenu(action: () => void) {
     if (fileMenu.current) {
       fileMenu.current.open = false;
@@ -712,7 +1007,7 @@ function App() {
   }
 
   const available = !busy && !saving;
-  const canEditFromMenu = available && !settingsOpen && !widgetEdit;
+  const canEditFromMenu = available && !settingsOpen && !widgetEdit && !deletion && !definitionView;
   const storedRecents = useMemo(() => preferences.recent.map(paths => ({
     paths, id: 'recent-' + crypto.randomUUID(),
   })), [preferences.recent]);
@@ -722,6 +1017,7 @@ function App() {
   const fileActions: {id: string; label: string; enabled: boolean; hint?: string; run?: () => void}[] = [
     {id: 'open', label: t('Open…'), enabled: available, run: () => void openMod(), hint: mac ? '⌘O' : 'Ctrl+O'},
     {id: 'recent', label: t('Open Recent'), enabled: available && recentActions.length > 0},
+    {id: 'new-id', label: t('New ID'), enabled: canEditFromMenu && !!session, run: openNewId, hint: mac ? '⌘T' : 'Ctrl+T'},
     {id: 'refresh', label: t('Refresh resources'), enabled: canEditFromMenu && !!project, run: () => void refreshResources()},
     {id: 'save', label: t(saving ? 'Saving…' : 'Save'), enabled: canEditFromMenu && !!session?.dirty, run: () => void save(), hint: mac ? '⌘S' : 'Ctrl+S'},
     {id: 'save-all', label: t('Save All'), enabled: canEditFromMenu && !!dirtyCount, run: () => void save(true), hint: mac ? '⇧⌘S' : 'Ctrl+Shift+S'},
@@ -729,6 +1025,7 @@ function App() {
       const action = explorerHistory.current[direction].at(-1);
       if (!action) return [];
       const label = action.kind === 'rename' ? (direction === 'undo' ? 'Undo rename' : 'Redo rename')
+        : action.kind === 'delete' ? (direction === 'undo' ? 'Undo delete' : 'Redo delete')
         : (direction === 'undo' ? 'Undo reorder' : 'Redo reorder');
       return [{id: direction, label: t(label), enabled: canEditFromMenu && !!explorerAction(direction), run: () => undoExplorer(direction)}];
     }),
@@ -740,6 +1037,7 @@ function App() {
   ];
 
   function runFileAction(id: string) {
+    if (definitionView || deletion) return;
     if (id !== 'open' && !id.startsWith('recent-') && document.querySelector('.command-picker[open]')) return;
     const action = fileActions.find(item => item.id === id) ?? recentActions.find(item => item.id === id);
     if (action?.enabled && action.run) closeMenu(action.run);
@@ -755,11 +1053,7 @@ function App() {
   useEffect(() => {
     const sync = window.editor.syncFileMenu;
     if (!sync) return;
-    menuSync.current = menuSync.current.then(() => sync(JSON.parse(serializedMenu)))
-      .then(() => setNativeFileReady(true), error => {
-        setNativeFileReady(false);
-        console.error(error);
-      });
+    menuSync.current = menuSync.current.then(() => sync(JSON.parse(serializedMenu))).catch(error => console.error(error));
   }, [serializedMenu]);
 
   return <div className="app-shell">
@@ -792,11 +1086,11 @@ function App() {
         </label>)}
       </div>
     </header>
-    <main className="workspace" style={{'--left': leftWidth + 'fr', '--right': (1 - leftWidth) + 'fr'} as CSSProperties}>
+    <main className={'workspace' + (problemsOpen ? ' with-problems' : '')} style={{'--left': leftWidth + 'fr', '--right': (1 - leftWidth) + 'fr'} as CSSProperties}>
       <div className="left-workspace" style={{'--top': previewHeight + 'fr', '--bottom': (1 - previewHeight) + 'fr'} as CSSProperties}>
         <PreviewPane project={project} session={session}
           id={session?.document.getEntry(entryId) ? entryId : ''} context={previewContext} cursor={cursor} navigate={navigate}
-          language={filename} onPortraits={setPortraits} onLayout={rememberLayout} onPage={setShownPage} requestedPage={pageRequest} other={other && {session: other, label: label(languages[otherSlot])}} />
+          language={filename} onPortraits={setPortraits} onFontCoverage={onFontCoverage} onLayout={rememberLayout} onPage={setShownPage} requestedPage={pageRequest} other={other && {session: other, label: label(languages[otherSlot])}} />
         <Separator axis="y" value={previewHeight} onChange={value => setPreviewHeight(clamp(value, 0.31, 0.73))} />
         <section className="explorer panel" aria-label={t("Dialogue ID explorer")}>
           <div className="panel-heading"><h2>{t("Dialogue IDs")}</h2>
@@ -807,16 +1101,22 @@ function App() {
                   cancelRename();
                   focusEntry(entries.get(entryId.toLowerCase())!);
                 }}><Icon name="locate" /></button>
-              <button type="button" className="button small" disabled={!session || busy} onClick={() => setAdding(!adding)}><Icon name="add" /> {t("New ID")}</button>
+              <button ref={newIdButton} type="button" className="button small" disabled={!session || !canEditFromMenu}
+                aria-keyshortcuts={mac ? 'Meta+T' : 'Control+T'} title={t('New ID ({shortcut})', {shortcut: mac ? '⌘T' : 'Ctrl+T'})}
+                onClick={() => runFileAction('new-id')}><Icon name="add" /> {t("New ID")}</button>
             </div>
           </div>
           <div className="search-field"><Icon name="search" />
             <input type="search" aria-label={t("Search dialogue IDs")} placeholder={t("Search IDs…")} value={filter}
               disabled={!session} onChange={event => setFilter(event.target.value)} />
           </div>
-          {adding && <form className="new-entry" onSubmit={event => {event.preventDefault(); create(newId.trim(), active);}}>
-            <input autoFocus required value={newId} aria-label={t("New dialogue ID")} placeholder="NEW_DIALOGUE_ID" onChange={event => setNewId(event.target.value)} />
+          {adding && <form className="new-entry" onSubmit={event => {event.preventDefault(); if (!busy && !saving) create(newId.trim(), active);}}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing && event.key === 'Enter') event.preventDefault();
+            }}>
+            <input ref={newIdInput} autoFocus required value={newId} aria-label={t("New dialogue ID")} placeholder="NEW_DIALOGUE_ID" onChange={event => setNewId(event.target.value)} />
             <button className="button primary" type="submit">{t("Add")}</button>
+            <button className="button small" type="button" onClick={cancelNewId}>{t('Cancel')}</button>
           </form>}
           <div className="entry-list" ref={explorer.ref} onScroll={explorer.onScroll}
             onDragOver={event => {
@@ -848,10 +1148,12 @@ function App() {
               }
               const missing = languages[1] && languages.filter((_, index) => !sessions[index]?.document.getEntry(id)).map(label).join(', ');
               const key = id.toLowerCase();
+              const picked = selection?.ids.has(key) ?? entryId.toLowerCase() === key;
               return <button key={id} type="button" data-entry-id={id} draggable={reorderable.has(key)}
                 style={id === pinned ? {position: 'absolute', top: rowTop(draggedIndex, -1, 0), pointerEvents: 'none'} : undefined}
                 tabIndex={id === pinned ? -1 : undefined}
                 className={'entry ' + (entryId.toLowerCase() === key ? 'selected' : '')}
+                aria-pressed={picked} data-multi-selected={picked && selection !== undefined ? 'true' : undefined}
                 data-drop={drop?.id === key ? (drop.after ? 'after' : 'before') : undefined}
                 onDragStart={event => {
                   if (!reorderable.has(key)) {event.preventDefault(); return;}
@@ -878,14 +1180,21 @@ function App() {
                   const bounds = event.currentTarget.getBoundingClientRect();
                   reorderEntry(key, event.clientY > bounds.top + bounds.height / 2);
                 }}
-                aria-current={entryId.toLowerCase() === id.toLowerCase() ? 'true' : undefined} onClick={() => {if (!busy) {cancelRename(); setEntryId(id);}}}
-                onDoubleClick={() => beginRename(id)}
+                aria-current={entryId.toLowerCase() === key ? 'true' : undefined}
+                onClick={event => pickEntry(id, mac ? event.metaKey : event.ctrlKey, event.shiftKey)}
+                onDoubleClick={event => {if (!event.shiftKey && !event.metaKey && !event.ctrlKey) beginRename(id);}}
                 onKeyDown={event => {
-                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {event.preventDefault(); beginRename(id);}
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    if (!selection || selection.ids.size <= 1) beginRename(id);
+                  }
                 }}
                 onContextMenu={event => {
                   event.preventDefault();
-                  if (!busy && !saving) setRenameMenu({id, x: event.clientX, y: event.clientY});
+                  if (busy || saving) return;
+                  const selectedIds = picked && selection ? visible.map(item => item.toLowerCase()).filter(item => selection.ids.has(item)) : [key];
+                  if (!picked) pickEntry(id);
+                  setEntryMenu({id, ids: selectedIds, x: event.clientX, y: event.clientY});
                 }}>
                 <span className="entry-name">{id}</span><span className="entry-accessories">
                   {missing && <span className="missing-translation" title={t('Missing {name}', {name: missing})}>{t('Missing {name}', {name: missing})}</span>}
@@ -913,6 +1222,8 @@ function App() {
           {([0, 1] as const).filter(slot => slot === 0 || languages[1]).map(slot =>
             <EditorPane key={slot} session={sessions[slot]} id={entryId} viewRef={views[slot]} language={languages[slot]}
               mode={mode} uiLocale={language} shortcuts={shortcuts} choices={choices} active={active === slot} onActivate={() => setActive(slot)}
+              checkPunctuation={checkPunctuation}
+              onWarnings={(body, warnings) => liveProblems[slot].update(languages[slot], entryId, body, warnings)}
               onChange={changed} onSelection={(editor, mounted) => editorSelection(slot, editor, mounted)} headers={headers[slot]}
               activePage={active === slot ? shownPage : -1} onPage={page => goToPage(slot, page)}
               onDiagnosticUpdate={visualDiagnostics.enabled ? visualDiagnostics.update : undefined}
@@ -920,16 +1231,49 @@ function App() {
         </div>
       </section>
     </main>
-    <footer className="statusbar">
-      <span role="status" className={error ? 'status-error' : ''} title={diagnostic(message)}>{diagnostic(message) || filename || t('Local workspace')}</span>
-      <span>{dirtyCount ? <><i className="dirty-dot" /> {dirtyCount === 1 ? t('1 unsaved file') : t('{count} unsaved files', {count: dirtyCount})}</> : t('No unsaved changes')}</span>
-    </footer>
-    {renameMenu && <RenameMenu x={renameMenu.x} y={renameMenu.y} rename={() => beginRename(renameMenu.id)}
-      close={restore => {setRenameMenu(undefined); if (restore) focusEntry(renameMenu.id);}} />}
+    <ProblemsDock key={project?.id} project={project} sources={problemSources}
+      primary={languages[0]} secondary={languages[1]} active={filename} id={entryId}
+      live={liveProblems} open={problemsOpen} setOpen={setProblemsOpen}
+      settings={diagnosticSettings} translations={translations} coverage={fontCoverage?.projectId === project?.id ? fontCoverage?.lookup : undefined}
+      busy={busy || saving} navigate={(finding, fix, definition) => void openProblem(finding, fix, definition)}
+      message={<span role="status" className={error ? 'status-error' : ''} title={diagnostic(message)}>{diagnostic(message) || filename || t('Local workspace')}</span>}
+      unsaved={<span>{dirtyCount ? <><i className="dirty-dot" /> {dirtyCount === 1 ? t('1 unsaved file') : t('{count} unsaved files', {count: dirtyCount})}</> : t('No unsaved changes')}</span>} />
+    {entryMenu && <EntryMenu x={entryMenu.x} y={entryMenu.y} count={entryMenu.ids.length}
+      rename={entryMenu.ids.length === 1 ? () => beginRename(entryMenu.id) : undefined} remove={() => requestDeletion(entryMenu)}
+      close={restore => {setEntryMenu(undefined); if (restore) focusEntry(entryMenu.id);}} />}
+    {deletion && <DeleteEntries language={label(deletion.file)} count={deletion.ids.length} skipped={deletion.skipped} inherited={deletion.inherited}
+      cancel={() => {setDeletion(undefined); focusEntry(deletion.anchor);}} confirm={confirmDeletion} />}
     {widgetEdit && <WidgetEditor key={widgetEdit.edit.from}
       selection={widgetEdit} library={portraits} references={references} close={dismissWidget} />}
+    {definitionView && <ReadOnlyDefinition {...definitionView} close={() => setDefinitionView(undefined)} />}
     {settingsOpen && <ProjectSettings paths={project?.paths} context={context} preferences={preferences} busy={busy}
       uiLocale={language} onLanguage={changeLanguage} languageError={languageError}
+      checkPunctuation={checkPunctuation} onCheckPunctuation={enabled => {
+        setCheckPunctuation(enabled);
+        try {localStorage.setItem(punctuationPreference, enabled ? 'on' : 'off');}
+        catch {setSettingsError(t('Could not save the punctuation setting.'));}
+      }}
+      checkSpacing={checkSpacing} onCheckSpacing={enabled => {
+        setCheckSpacing(enabled);
+        try {localStorage.setItem(spacingPreference, enabled ? 'on' : 'off');}
+        catch {setSettingsError(t('Could not save the diagnostics setting.'));}
+      }}
+      checkGlyphs={checkGlyphs} onCheckGlyphs={enabled => {
+        setCheckGlyphs(enabled);
+        try {localStorage.setItem(glyphPreference, enabled ? 'on' : 'off');}
+        catch {setSettingsError(t('Could not save the diagnostics setting.'));}
+      }}
+      structural={structural} onStructural={(rule, enabled) => {
+        setStructural(previous => ({...previous, [rule]: enabled}));
+        try {localStorage.setItem(rule === 'commands' ? 'validate-commands' : 'check-duplicate-ids', enabled ? 'on' : 'off');}
+        catch {setSettingsError(t('Could not save the diagnostics setting.'));}
+      }}
+      translationLanguages={project?.languages ?? []} translations={translations} onTranslations={settings => {
+        if (!translationKey) return;
+        setTranslationChange({key: translationKey, settings});
+        try {localStorage.setItem(translationKey, JSON.stringify(settings));}
+        catch {setSettingsError(t('Could not save the diagnostics setting.'));}
+      }}
       error={settingsError} appearance={appearance} onAppearance={changeAppearance} appearanceError={appearanceError}
       uiScale={uiScale} onUiScale={changeUiScale} scaleError={scaleError}
       visualDiagnostics={visualDiagnostics}

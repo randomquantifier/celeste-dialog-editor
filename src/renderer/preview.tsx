@@ -1,3 +1,4 @@
+import type {FontCoverageLookup} from '../core/glyphs.ts';
 import {diagnostic, t} from './language.ts';
 import {useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore} from 'react';
 import type {MouseEvent} from 'react';
@@ -29,11 +30,12 @@ function useDocument(session?: LanguageSession) {
   return useSyncExternalStore(session?.subscribe ?? noSubscription, session?.snapshot ?? noDocument);
 }
 
-export function PreviewPane({project, session, id, context, cursor, navigate, other, language, onPortraits, onLayout, onPage, requestedPage}: {
+export function PreviewPane({project, session, id, context, cursor, navigate, other, language, onPortraits, onFontCoverage, onLayout, onPage, requestedPage}: {
   project?: ProjectInfo; session?: LanguageSession; id: string;
   other?: {session: LanguageSession; label: string}; language: string;
   onLayout: (layout: PreviewLayout) => void; onPage: (page: number) => void;
   requestedPage?: {page: number; session: LanguageSession; id: string};
+  onFontCoverage: (projectId: string, lookup: FontCoverageLookup | null) => void;
   onPortraits: (library: PortraitLibrary | undefined) => void;
   context: PreviewContext; cursor: () => number | undefined; navigate: (origin: Origin) => void;
 }) {
@@ -70,11 +72,17 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
     void engine.loadAssets(project.manifest).then(() => {
       if (!disposed) {
         setReady({project, engine});
+        onFontCoverage(project.id, engine.glyphCoverage);
         onPortraits({entries: engine.portraitCatalog(), thumbnail: engine.portraitThumbnail});
       }
-    }, error => { if (!disposed) setAssetError(cleanError(error)); });
+    }, error => {
+      if (!disposed) {
+        setAssetError(cleanError(error));
+        onFontCoverage(project.id, null);
+      }
+    });
     return () => {disposed = true; engine.cancelUpdate();};
-  }, [project, onPortraits]);
+  }, [project, onPortraits, onFontCoverage]);
 
   useEffect(() => {
     if (!active || showStatic || !id) return;

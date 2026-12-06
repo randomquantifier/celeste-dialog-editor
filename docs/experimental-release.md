@@ -11,7 +11,7 @@
 
 ## Draft workflow
 
-Pull requests, `main` pushes and manual runs upload workflow artifacts. A pushed version tag such as `v0.1.2` runs the same four builders. After the package jobs pass, a separate job checks the Rust, npm and bundle versions against the tag, verifies the expected packages and notes, and creates a **draft pre-release** with the five installers and `SHA256SUMS.txt`. Package builders have read-only repository permissions. The draft job alone has permission to create the draft.
+Pull requests, `main` pushes and manual runs upload workflow artifacts. A pushed version tag such as `v0.1.3` runs the same four builders. After the package jobs pass, a separate job checks the Rust, npm and bundle versions against the tag, verifies the expected packages and notes, and creates a **draft pre-release** with the five installers and `SHA256SUMS.txt`. Package builders have read-only repository permissions. The draft job alone has permission to create the draft.
 
 The release assets use `Celeste-Dialogue-Editor-<version>-<platform>.<extension>`. The platform fields are `mac-arm64`, `mac-x64`, `windows-x64`, and `linux-x64`. Linux supplies both Debian and AppImage packages. The GitHub draft needs a separate manual publication decision after review.
 
@@ -24,3 +24,9 @@ The complete Node suite passed all 45 tests with the installed ten-language dial
 
 - The application bundle includes the project MIT license, the third-party notices, and the generated target-specific inventory. Review the hosted packages and verify signatures, package contents, and checksums across the five installers.
 - The macOS ARM64 inventory identifies 15 Rust crates with no notice files collected from their archives, including `selectors` 0.41.0. Reconcile them against the upstream versions, and verify that recipients can obtain corresponding source for the bundled MPL-2.0 components. Review the system libraries and notices in the packaged Linux AppImage. [MPL 2.0 license](https://www.mozilla.org/en-US/MPL/2.0/)
+
+## v0.1.3 release review
+
+- The tag gate was checked locally with a mock GitHub CLI. It accepted `v0.1.3` with five correctly named fixture packages and generated valid checksums. It rejected a wrong tag and a missing package. Hosted installers and their checksums still need review after the workflow runs.
+- The local ARM64 macOS DMG passed read-only mount, package checksum, application signature, version, and production identifier checks. Its signed application embeds the production WKWebView renderer and excludes functional-test instrumentation. Runtime regression tests passed in the separate disposable Tauri package.
+- The ARM64 macOS inventory lists 254 Rust crates and 15 renderer packages. The same 15 Rust crates as in the previous audit list license identifiers and source revisions without collected notice files. Upstream notice and source review, including `selectors` 0.41.0 and the other MPL-2.0 components, remains open. Review the Linux AppImage's system libraries and notices separately.

@@ -30,8 +30,8 @@ export function validatedShortcuts(values: Shortcuts = {}, loading = false): Sho
       throw new Error(effectLabels[effect] + ' shortcut must use modifiers and a letter or digit, such as Mod-Alt-w.');
     }
     const keyName = key.toLowerCase();
-    if (['o', '0'].includes(keyName) && parts.length === 1 && ['Mod', 'Cmd', 'Ctrl'].includes(parts[0])) {
-      if (!loading) throw new Error('Open and UI scale shortcuts are reserved.');
+    if (['o', '0', 't'].includes(keyName) && parts.length === 1 && ['Mod', 'Cmd', 'Ctrl'].includes(parts[0])) {
+      if (!loading) throw new Error(keyName === 't' ? 'The New ID shortcut is reserved.' : 'Open and UI scale shortcuts are reserved.');
       cleaned[effect] = '';
       continue;
     }

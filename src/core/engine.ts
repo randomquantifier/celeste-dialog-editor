@@ -3,6 +3,7 @@ import {compile, mergeFontLayers, portraitAt, readFont, selectFont} from './dial
 import type {Font, Glyph, Language, PlaybackPosition, Portrait, PreviewContext, Score} from './dialogue.ts';
 import {animationFrames, decodeData, readAtlas} from './atlas.ts';
 import type {Region} from './atlas.ts';
+import type {GlyphCoverage} from './glyphs.ts';
 
 export type PreviewAssetReader = (path: string) => Promise<Blob | undefined>;
 export type AssetLayer = {label: string; fonts: string[]; portraits: string[]; portraitXml: boolean; portraitDefinitions?: string[]; emojis?: string[]};
@@ -39,6 +40,8 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
   const loosePortraits = new Map<string, string>();
   let portraitRegions = new Map<string, Region>();
   let fonts: Font[] = [];
+  let fontLayerFailed = false;
+  const coverageChecks = new WeakMap<Font, Promise<GlyphCoverage | undefined>>();
   let hasPortraitAssets = false;
   let loadedAssets = false;
   let loadingAssets = false;
@@ -54,6 +57,7 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
   const glyphTiles = new Map<string, HTMLCanvasElement>();
   let glyphTileBytes = 0;
   const fontPages = new Map<string, Image>();
+  const fontPageLoads = new Map<string, Promise<void>>();
 
   async function get(path: string) {
     const asset = await readAsset(path);
@@ -112,19 +116,26 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     const pageFiles = new Set(available.flatMap(item => [...item.pages.values()]));
     for (const file of pageFiles) {
       if (fontPages.has(file)) continue;
-      const path = file.startsWith('/') ? file : '/fonts/' + assetPath(file);
-      const basename = decodeURIComponent(path.split('/').at(-1)!);
-      let image: Image;
-      try {
-        image = await createImageBitmap(await get(path));
-      } catch {
-        if (path.startsWith('/mod/') || path.startsWith('/layers/')) throw new Error('Mod bitmap page missing: ' + basename);
-        const region = (await loadGuiAtlas()).get(basename.replace(/\.[^.]+$/, ''));
-        if (!region) throw new Error('Bitmap page missing: ' + file);
-        image = surface(region.frameWidth, region.frameHeight);
-        drawRegion(image.getContext('2d')!, await loadData(region.file), region, 0, 0);
+      let pending = fontPageLoads.get(file);
+      if (!pending) {
+        pending = (async () => {
+          const path = file.startsWith('/') ? file : '/fonts/' + assetPath(file);
+          const basename = decodeURIComponent(path.split('/').at(-1)!);
+          let image: Image;
+          try {
+            image = await createImageBitmap(await get(path));
+          } catch {
+            if (path.startsWith('/mod/') || path.startsWith('/layers/')) throw new Error('Mod bitmap page missing: ' + basename);
+            const region = (await loadGuiAtlas()).get(basename.replace(/\.[^.]+$/, ''));
+            if (!region) throw new Error('Bitmap page missing: ' + file);
+            image = surface(region.frameWidth, region.frameHeight);
+            drawRegion(image.getContext('2d')!, await loadData(region.file), region, 0, 0);
+          }
+          fontPages.set(file, image);
+        })().finally(() => fontPageLoads.delete(file));
+        fontPageLoads.set(file, pending);
       }
-      fontPages.set(file, image);
+      await pending;
     }
   }
 
@@ -453,7 +464,10 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
               font.pages.set(id, layer.prefix + '/fonts/' + assetPath(relative));
             }
             mod.push(font);
-          } catch { assetDiagnostics.add(layer.label + ' · Cannot load bitmap font ' + file); }
+          } catch {
+            fontLayerFailed = true;
+            assetDiagnostics.add(layer.label + ' · Cannot load bitmap font ' + file);
+          }
         }
         for (const file of layer.portraits) {
           loosePortraits.set(file.replace(/\.png$/i, ''), layer.prefix + '/portraits/' + assetPath(file));
@@ -494,6 +508,25 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     } finally {
       loadingAssets = false;
     }
+  }
+
+  async function glyphCoverage(language: Pick<Language, 'face' | 'size'>): Promise<GlyphCoverage | undefined> {
+    // An unreadable layer may contain a missing glyph. Treat its coverage as unknown.
+    if (!loadedAssets || fontLayerFailed) return;
+    let font: Font;
+    try {font = selectFont(fonts, language.face, language.size);}
+    catch {return;}
+    let check = coverageChecks.get(font);
+    if (!check) {
+      check = (async () => {
+        for (const metric of font.glyphs.values()) if (!font.pages.has(metric.page)) return;
+        try {await loadFontPages([font]);}
+        catch {return;}
+        return {glyphs: font.glyphs, emoji: name => emojis.has(name)};
+      })();
+      coverageChecks.set(font, check);
+    }
+    return check;
   }
 
   async function buildLayout(language: Language, id: string, context: PreviewContext): Promise<CompiledDialogue> {
@@ -618,7 +651,7 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     return hit && origin ? {page: pageIndex, glyph: hit.glyph, time: hit.time, origin} : undefined;
   }
 
-  return {loadAssets, compileDialogue, updateDialogue, render, play, pause, seek, state, hitTest, portraitCatalog, portraitThumbnail, layoutDialogue, needsFrame,
+  return {loadAssets, glyphCoverage, compileDialogue, updateDialogue, render, play, pause, seek, state, hitTest, portraitCatalog, portraitThumbnail, layoutDialogue, needsFrame,
     cancelUpdate() { revision++; },
     get score() { return compiled?.score; },
     get hasPortraitAssets() { return hasPortraitAssets; },

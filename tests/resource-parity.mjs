@@ -5,16 +5,35 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
+import {dialogueFile, gameContent, MissingPrerequisite, optionalCheck, readable, realResources} from './support/real-resources.mjs';
+
+if (!realResources) {
+  console.log('SKIP resource parity: set CELESTE_TEST_REAL=1 to opt in');
+  process.exit(0);
+}
 const baseline = resolve(process.env.CELESTE_ELECTRON_BASELINE || '../celeste-dialog-gui');
 const commit = '562365c8b0116e9343427c66e5793314385db49b';
+const [contentArg, mod, ...extras] = process.argv.slice(2).map(path => resolve(path));
+const content = await optionalCheck('resource parity', async () => {
+  const content = await gameContent(contentArg, 'Content argument');
+  await dialogueFile(mod);
+  await Promise.all(extras.map(path => readable(path)));
+  for (const path of ['src/main/project.ts', 'src/main/packs.ts', 'node_modules/yaml/package.json', 'node_modules/yauzl/package.json']) {
+    await readable(resolve(baseline, path), 'Pinned Electron checkout: ' + path);
+  }
+  try {
+    execFileSync('git', ['-C', baseline, 'cat-file', '-e', commit + '^{commit}'], {stdio: 'ignore'});
+    execFileSync('cargo', ['--version'], {stdio: 'ignore'});
+  } catch {throw new MissingPrerequisite('The pinned Electron revision, Git, and Cargo must be available');}
+  return content;
+});
+if (!content) process.exit(0);
 for (const path of ['src/main/project.ts', 'src/main/packs.ts']) {
   assert.deepEqual(readFileSync(resolve(baseline, path)), execFileSync('git', ['-C', baseline, 'show', commit + ':' + path]),
     'The Electron oracle must match its pinned revision.');
 }
 const {openProject} = await import(pathToFileURL(resolve(baseline, 'src/main/project.ts')));
 const {discoverPacks} = await import(pathToFileURL(resolve(baseline, 'src/main/packs.ts')));
-const [content, mod, ...extras] = process.argv.slice(2).map(path => resolve(path));
-if (!mod) throw new Error('Usage: node tests/resource-parity.mjs CONTENT UNPACKED_MOD [EXTRA ...]');
 const runs = Number(process.env.CELESTE_PARITY_RUNS || 3);
 assert.ok(Number.isSafeInteger(runs) && runs > 0 && runs <= 30);
 const paths = {content, mod, extras};

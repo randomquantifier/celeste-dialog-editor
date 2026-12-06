@@ -2,17 +2,16 @@
 
 ## Reproduce the measurements
 
-Use the installed Celeste Content folder. The benchmark creates a disposable Electron profile and never saves changes to the supplied mod. Without `BENCH_MOD_DIR`, it generates matching English and French files for the requested number of IDs.
+The default benchmark generates Content and a controlled Mods library, matching English and French files, and a disposable Electron profile. An explicitly configured real-project run reads the supplied project and keeps edits in memory. See the [testing guide](testing.md) for inputs and cleanup.
 
 ```sh
 npm ci
 CELESTE_PROFILE=1 npm run build
-export CELESTE_CONTENT_DIR="/path/to/Celeste/Content"
-
 BENCH_IDS=2000 node tests/performance-electron.mjs
 BENCH_IDS=10000 node tests/performance-electron.mjs
 
-BENCH_MOD_DIR="/path/to/unpacked/SecretSantaCollab2026" \
+CELESTE_TEST_REAL=1 CELESTE_CONTENT_DIR="/path/to/Celeste/Content" \
+  BENCH_MOD_DIR="/path/to/unpacked/SecretSantaCollab2026" \
   BENCH_SHORT_ID="SSC2025_0_Lobbies_1_Easy" \
   BENCH_LONG_ID="SSC2025_corkr900_cs_pirateship" \
   BENCH_CPU_PROFILE="/tmp/celeste-editor.cpuprofile" \

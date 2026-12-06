@@ -1,5 +1,7 @@
 mod everest;
 mod filesystem;
+#[cfg(feature = "functional-test")]
+mod functional_test;
 mod packs;
 mod project;
 
@@ -277,6 +279,8 @@ async fn open_project(
 ) -> Result<ProjectInfo> {
     let token = {
         let mut editor = state.lock().unwrap();
+        #[cfg(feature = "functional-test")]
+        functional_test::check_paths(&editor.file, &paths)?;
         if !editor.content_grants.contains(&paths.content)
             || !editor.mod_grants.contains(&paths.editable)
             || paths
@@ -647,6 +651,7 @@ struct FileMenu {
 fn file_accelerator(id: &str) -> Option<&'static str> {
     match id {
         "open" => Some("Cmd+O"),
+        "new-id" => Some("Cmd+T"),
         "save" => Some("Cmd+S"),
         "save-all" => Some("Cmd+Shift+S"),
         "reload" => Some("F5"),
@@ -713,7 +718,7 @@ fn create_window(app: &AppHandle) -> tauri::Result<()> {
             editor.prefs.ui_scale.unwrap_or(DEFAULT_UI_SCALE),
         )
     };
-    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .disable_drag_drop_handler()
         .zoom_hotkeys_enabled(false)
         .title(product_name(chinese))
@@ -731,13 +736,26 @@ fn create_window(app: &AppHandle) -> tauri::Result<()> {
                 && url.password().is_none()
                 && matches!(url.path(), "/" | "/index.html")
         })
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-        .build()?;
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+    #[cfg(feature = "functional-test")]
+    let builder = builder
+        .incognito(true)
+        .initialization_script(functional_test::script());
+    let window = builder.build()?;
     window.set_zoom(scale as f64 / 100.0)?;
+    #[cfg(feature = "functional-test")]
+    functional_test::collect(window);
     Ok(())
 }
 
 fn main() {
+    let context = tauri::generate_context!();
+    #[cfg(feature = "functional-test")]
+    let context = {
+        let mut context = context;
+        functional_test::configure(&mut context);
+        context
+    };
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -796,10 +814,14 @@ fn main() {
             }
             _ => {}
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Tauri startup failed")
         .run(|app, event| match event {
             tauri::RunEvent::ExitRequested { api, code, .. } => {
+                #[cfg(feature = "functional-test")]
+                if code.is_some() {
+                    return;
+                }
                 let handle = app.clone();
                 confirm_exit(
                     app,

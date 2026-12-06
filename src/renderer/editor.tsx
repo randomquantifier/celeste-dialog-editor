@@ -3,9 +3,9 @@ import type {DialogueDocument} from '../core/document.ts';
 import {t} from './language.ts';
 import {defaultKeymap, history, historyField, historyKeymap, isolateHistory} from '@codemirror/commands';
 import {Compartment, EditorState, Prec, Transaction} from '@codemirror/state';
-import {Decoration, EditorView, keymap, lineNumbers, MatchDecorator, ViewPlugin} from '@codemirror/view';
+import {closeHoverTooltips, Decoration, EditorView, keymap, lineNumbers, MatchDecorator, ViewPlugin} from '@codemirror/view';
 import type {ViewUpdate} from '@codemirror/view';
-import {useLayoutEffect, useRef, useState} from 'react';
+import {useLayoutEffect, useMemo, useRef, useState} from 'react';
 import type {RefObject} from 'react';
 import type {LanguageSession} from './session.ts';
 import {defaultShortcuts, effects, planFormat} from './format.ts';
@@ -16,6 +16,8 @@ import {pageLayout, refreshVisualLabels, visualMode} from './visual.ts';
 import type {PageHeader, VisualEdit} from './widgets.ts';
 import type {UiLanguage} from '../i18n.ts';
 import type {TextEdit} from '../core/document.ts';
+import type {PunctuationWarning} from '../core/punctuation.ts';
+import {applyPunctuationFix, punctuationExtension, punctuationHover} from './punctuation.ts';
 
 const marks = {
   comment: Decoration.mark({class: 'dialogue-comment'}),
@@ -54,6 +56,23 @@ const fields = {history: historyField};
 
 export function rememberEditor(session: LanguageSession, id: string, view: EditorView) {
   histories.get(session)?.set(id.toLowerCase(), view.state.toJSON(fields));
+}
+
+export function detachEntryHistories(session: LanguageSession, ids: readonly string[]) {
+  const cache = histories.get(session);
+  const removed = new Map<string, ReturnType<EditorState['toJSON']>>();
+  for (const id of ids) {
+    const key = id.toLowerCase();
+    const state = cache?.get(key);
+    if (state) removed.set(key, state);
+    cache?.delete(key);
+  }
+  return removed;
+}
+
+export function restoreEntryHistories(session: LanguageSession, states: ReturnType<typeof detachEntryHistories>) {
+  const cache = histories.get(session);
+  for (const [key, state] of states) cache?.set(key, state);
 }
 
 export function applyEditorRename(session: LanguageSession, document: DialogueDocument, edits: TextEdit[], ids: RenameIds) {
@@ -106,21 +125,34 @@ export function insertCommand(view: EditorView, source: string) {
 }
 
 export function EditorPane({session, id, viewRef, onChange, onError, language, active, mode,
-  shortcuts, choices, uiLocale, onActivate, onSelection, onCreate, headers, activePage, onPage, onVisualEdit, onDiagnosticUpdate}: {
+  shortcuts, choices, uiLocale, checkPunctuation, onActivate, onSelection, onCreate, headers, activePage, onPage, onVisualEdit, onDiagnosticUpdate, onWarnings}: {
   session?: LanguageSession; id: string; viewRef: RefObject<EditorView | null>;
   onChange: (dirtyChanged: boolean) => void; onError: (message: string) => void;
-  language: string; active: boolean; mode: 'source' | 'visual'; shortcuts: Shortcuts;
+  language: string; active: boolean; mode: 'source' | 'visual'; shortcuts: Shortcuts; checkPunctuation: boolean;
   choices: FormatChoices; uiLocale: UiLanguage; onActivate: () => void; onSelection: (view?: EditorView, mounted?: boolean) => void; onCreate: () => void;
   headers?: PageHeader[]; activePage: number; onPage: (page: number) => void;
   onVisualEdit: (edit: VisualEdit, anchor: HTMLElement, view: EditorView) => void;
   onDiagnosticUpdate?: (update: ViewUpdate) => void;
+  onWarnings: (body: () => string, warnings: readonly PunctuationWarning[]) => void;
 }) {
   const parent = useRef<HTMLDivElement>(null);
-  const latest = useRef({onChange, onError, onSelection, choices, onPage, onVisualEdit, onDiagnosticUpdate});
-  latest.current = {onChange, onError, onSelection, choices, onPage, onVisualEdit, onDiagnosticUpdate};
+  const latest = useRef({onChange, onError, onSelection, choices, onPage, onVisualEdit, onDiagnosticUpdate, onWarnings});
+  latest.current = {onChange, onError, onSelection, choices, onPage, onVisualEdit, onDiagnosticUpdate, onWarnings};
   const languageAttributes = useRef(new Compartment());
   const presentation = useRef(new Compartment());
   const shortcutKeys = useRef(new Compartment());
+  const punctuation = useRef(new Compartment());
+  const warningField = useMemo(() => punctuationExtension(language, id), [language, id]);
+  const lint = useMemo(() => checkPunctuation && language.toLowerCase() === 'english.txt'
+    ? [warningField, punctuationHover(warningField)] : [], [checkPunctuation, language, warningField]);
+  const [warningCount, setWarningCount] = useState(0);
+  const [canFixPunctuation, setCanFixPunctuation] = useState(false);
+  function showWarningCount(state?: EditorState) {
+    const warnings = state?.field(warningField, false)?.warnings;
+    latest.current.onWarnings(() => state?.doc.toString() ?? '', warnings ?? []);
+    setWarningCount(warnings?.length ?? 0);
+    setCanFixPunctuation(warnings?.some(warning => warning.fix) ?? false);
+  }
   const [attributeColor, setAttributeColor] = useState<AttributeColor>();
   const visual = useRef<ReturnType<typeof visualMode> | null>(null);
   if (!visual.current) visual.current = visualMode({
@@ -134,8 +166,8 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
         (effect === 'color' || effect === 'speed' ? latest.current.choices[effect] : true));
     },
   });
-  const initial = useRef({mode, shortcuts});
-  initial.current = {mode, shortcuts};
+  const initial = useRef({mode, shortcuts, lint});
+  initial.current = {mode, shortcuts, lint};
   const contentLabels = () => EditorView.contentAttributes.of({'aria-label': t('Dialogue source'), spellcheck: 'false'});
   function bindings(map: Shortcuts) {
     return Prec.high(keymap.of(effects.flatMap(effect => {
@@ -147,7 +179,7 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
   const structureVersion = session?.structureVersion;
   const hasEntry = Boolean(id && session?.document.getEntry(id));
   useLayoutEffect(() => {
-    if (!parent.current || !session?.document.getEntry(id)) return;
+    if (!parent.current || !session?.document.getEntry(id)) {showWarningCount(); return;}
     let cache = histories.get(session);
     if (!cache) {cache = new Map(); histories.set(session, cache);}
     const document = session.projection(id).text;
@@ -156,7 +188,9 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
       languageAttributes.current.of(contentLabels()),
       presentation.current.of(initial.current.mode === 'visual' ? visual.current! : [lineNumbers(), highlighting]),
       shortcutKeys.current.of(bindings(initial.current.shortcuts)),
+      punctuation.current.of(initial.current.lint),
       EditorView.updateListener.of(update => {
+        if (update.state.field(warningField, false) !== update.startState.field(warningField, false)) showWarningCount(update.state);
         latest.current.onDiagnosticUpdate?.(update);
         if (update.selectionSet || update.docChanged) latest.current.onSelection(update.selectionSet && !update.docChanged ? update.view : undefined);
       }),
@@ -188,13 +222,19 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
       },
     });
     viewRef.current = view;
+    showWarningCount(view.state);
     latest.current.onSelection(undefined, true);
     return () => {
       if (session.structureVersion === structureVersion) rememberEditor(session, id, view);
+      latest.current.onWarnings(() => '', []);
       if (viewRef.current === view) viewRef.current = null;
       view.destroy();
     };
-  }, [session, id, viewRef, hasEntry, structureVersion]);
+  }, [session, id, viewRef, hasEntry, structureVersion, warningField]);
+
+  useLayoutEffect(() => {
+    viewRef.current?.dispatch({effects: punctuation.current.reconfigure(lint)});
+  }, [lint, viewRef]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;
@@ -209,7 +249,7 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
   }, [headers, activePage, mode, session, id, hasEntry, viewRef, structureVersion]);
 
   useLayoutEffect(() => {
-    viewRef.current?.dispatch({effects: [languageAttributes.current.reconfigure(contentLabels()), refreshVisualLabels.of(null)]});
+    viewRef.current?.dispatch({effects: [languageAttributes.current.reconfigure(contentLabels()), refreshVisualLabels.of(null), closeHoverTooltips]});
   }, [uiLocale, viewRef]);
 
   function closeAttributeColor(value?: string) {
@@ -230,6 +270,16 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
     </div>
     <footer className="editor-footer">
       <span>{t(active ? 'Preview language' : 'Celeste Dialog')}{session?.dirty && ' · ' + t('Unsaved')}</span>
+      {warningCount > 0 && <div className="punctuation-actions">
+        <span>{t(warningCount === 1 ? '{count} punctuation warning' : '{count} punctuation warnings', {count: warningCount})}</span>
+        <button type="button" className="button small" disabled={!canFixPunctuation}
+          title={t('Apply all safe punctuation replacements in this entry')}
+          onClick={() => {
+            const view = viewRef.current;
+            const warnings = view?.state.field(warningField, false)?.warnings;
+            if (view && warnings) applyPunctuationFix(view, warnings);
+          }}>{t('Fix All')}</button>
+      </div>}
       <span>{session?.document.encoding.toUpperCase() ?? '–'}{session?.document.hasBom && ' BOM'}</span>
     </footer>
     {attributeColor && <ColorPicker title={t('Text color')} initial={attributeColor.initial} previewText={attributeColor.previewText}

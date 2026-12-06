@@ -1,11 +1,11 @@
 import {ChangeSet} from '@codemirror/state';
 import {recordTiming} from '../core/performance.ts';
 import {readLanguage} from '../core/dialogue.ts';
+import {isDialogueMetadata, newDialogueIdPattern} from '../core/dialogue-syntax.ts';
 import {DialogueDocument, entryPattern} from '../core/document.ts';
 import type {Entry, TextEdit} from '../core/document.ts';
 import type {LanguageFiles} from '../shared.ts';
 
-const metadata = new Set(['language', 'icon', 'order', 'font', 'split_regex', 'commas', 'periods', 'begin']);
 export type ReferenceEntry = {id: string; sourceId: string; label: string};
 const newline = /\r\n|\r|\n/g;
 
@@ -36,8 +36,8 @@ export function mapEntry(raw: string) {
 }
 
 export function validateNewId(id: string) {
-  if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(id)) throw new Error('Use letters, digits and underscores. Start with a letter or underscore.');
-  if (metadata.has(id.toLowerCase())) throw new Error('That dialogue ID already exists or is reserved.');
+  if (!newDialogueIdPattern.test(id)) throw new Error('Use letters, digits and underscores. Start with a letter or underscore.');
+  if (isDialogueMetadata(id)) throw new Error('That dialogue ID already exists or is reserved.');
 }
 
 export class LanguageSession {
@@ -49,17 +49,17 @@ export class LanguageSession {
   private baseLanguage?: ReturnType<typeof readLanguage>;
   private baseHeader?: ReturnType<typeof readLanguage>;
   private languages = new WeakMap<DialogueDocument, ReturnType<typeof readLanguage>>();
-  private readonly listeners = new Set<() => void>();
-  subscribe = (listener: () => void) => {
+  private readonly listeners = new Set<(editedId?: string) => void>();
+  subscribe = (listener: (editedId?: string) => void) => {
     this.listeners.add(listener);
     return () => {this.listeners.delete(listener);};
   };
   snapshot = () => this.document;
 
-  private updateDocument(document: DialogueDocument) {
+  private updateDocument(document: DialogueDocument, editedId?: string) {
     if (this.document === document) return;
     this.document = document;
-    for (const notify of this.listeners) notify();
+    for (const notify of this.listeners) notify(editedId);
   }
 
   private lastProjection?: {document: DialogueDocument; key: string; value: ReturnType<typeof mapEntry> & {from: number; to: number; raw: string}};
@@ -111,7 +111,7 @@ export class LanguageSession {
   references(language: ReturnType<typeof readLanguage>, activeLabel: string): ReferenceEntry[] {
     const cached = this.referenceLists.get(language.definitions);
     if (cached?.label === activeLabel) return cached.entries;
-    const entries = [...language.definitions.values()].filter(entry => !metadata.has(entry.id.toLowerCase())).map(entry => ({
+    const entries = [...language.definitions.values()].filter(entry => !isDialogueMetadata(entry.id)).map(entry => ({
       ...entry,
       label: entry.sourceId === this.document.sourceId ? activeLabel
         : this.referenceLabels.get(entry.sourceId) ?? 'Celeste',
@@ -123,7 +123,7 @@ export class LanguageSession {
   get dirty() { return this.document.text !== this.saved.text; }
 
   entries() {
-    return this.document.entries.filter(entry => !metadata.has(entry.id.toLowerCase()) && this.document.getEntry(entry.id) === entry);
+    return this.document.entries.filter(entry => !isDialogueMetadata(entry.id) && this.document.getEntry(entry.id) === entry);
   }
 
   entryIds() {
@@ -143,6 +143,11 @@ export class LanguageSession {
   private resetStructure() {
     this.ids = this.sortable = undefined;
     this.dirtyEntries.clear();
+  }
+
+  entryBodyInfo(id: string) {
+    const range = this.ranges.get(id.toLowerCase()) ?? this.document.getEntry(id)?.body;
+    return range && {raw: this.document.text.slice(range.from, range.to), from: range.from};
   }
 
   projection(id: string) {
@@ -182,17 +187,20 @@ export class LanguageSession {
     }
     this.ranges.set(key, {from: end.from, to: end.to + difference});
     this.dirtyEntries.delete(key);
-    this.updateDocument(document);
+    this.updateDocument(document, key);
   }
 
-  applyStructure(document: DialogueDocument, edits: readonly TextEdit[], rename?: {from: string; to: string}) {
+  applyStructure(document: DialogueDocument, edits: readonly TextEdit[], rename?: {from: string; to: string},
+    restored?: ReadonlyMap<string, {from: number; to: number}>) {
     const changes = ChangeSet.of(edits.map(edit => ({from: edit.from, to: edit.to, insert: edit.text})), this.document.text.length);
     const previous = [...this.ranges];
     this.ranges.clear();
     for (const [key, range] of previous) {
       const next = key === rename?.from.toLowerCase() ? rename.to.toLowerCase() : key;
+      if (!document.getEntry(next)) continue;
       this.ranges.set(next, {from: changes.mapPos(range.from, -1), to: changes.mapPos(range.to, 1)});
     }
+    for (const [key, range] of restored ?? []) this.ranges.set(key, range);
     this.structureVersion++;
     this.resetStructure();
     this.updateDocument(document);
@@ -204,6 +212,27 @@ export class LanguageSession {
     const bodyEnd = Math.max(entry.body.to, this.ranges.get(entry.id.toLowerCase())?.to ?? 0);
     const remainder = /[^\r\n]*/.exec(text.slice(bodyEnd))![0];
     return {from, to: bodyEnd + remainder.length};
+  }
+
+  planDeletion(ids: readonly string[]) {
+    const before = this.document;
+    const keys = new Set(ids.map(id => id.toLowerCase()));
+    if (keys.size === 0 || [...keys].some(key => isDialogueMetadata(key) || !before.getEntry(key) || before.duplicateIndices.has(key))) {
+      throw new Error('Only unique authored dialogue IDs can be deleted.');
+    }
+    const ranges = new Map([...this.ranges].filter(([id]) => keys.has(id)));
+    const forward: TextEdit[] = [];
+    const backward: TextEdit[] = [];
+    let removed = 0;
+    for (const entry of before.entries) {
+      if (!keys.has(entry.id.toLowerCase())) continue;
+      const {from, to} = this.block(entry);
+      const end = to + (/^(?:\r\n|\r|\n)/.exec(before.text.slice(to, to + 2))?.[0].length ?? 0);
+      forward.push({from, to: end, text: ''});
+      backward.push({from: from - removed, to: from - removed, text: before.text.slice(from, end)});
+      removed += end - from;
+    }
+    return {before, after: before.editText(forward), forward, backward, ranges};
   }
 
   add(id: string, after?: string) {
@@ -238,7 +267,7 @@ export class LanguageSession {
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     return this.sortable = this.document.entries.map(entry => entry.id.toLowerCase())
-      .filter(key => counts.get(key) === 1 && !metadata.has(key));
+      .filter(key => counts.get(key) === 1 && !isDialogueMetadata(key));
   }
 
   reorder(ids: readonly string[]) {

@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import {spawn, execFileSync} from 'node:child_process';
+import {lstat, mkdir, readFile, realpath, rm, rmdir, writeFile} from 'node:fs/promises';
+import {join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {addFixtureFont, createContent, createMod} from './support/fixtures.mjs';
+import {processClosed, stopProcess, withTestDirectory} from './support/process.mjs';
+
+if (process.platform !== 'darwin') {
+  console.log('SKIP packaged Tauri functional test: macOS WKWebView is required');
+  process.exit(0);
+}
+const repo = fileURLToPath(new URL('..', import.meta.url));
+const target = process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
+const targetDir = resolve(repo, process.env.CELESTE_TAURI_TEST_TARGET_DIR || 'src-tauri/target/functional-test');
+const bundle = join(targetDir, target, 'release/bundle/macos/Celeste Dialogue Functional Test.app');
+assert.notEqual(targetDir, join(repo, 'src-tauri/target'), 'Test binaries must use a separate Cargo target directory');
+
+const original = '\uFEFF# generated\r\nFIRST=[MADELINE left normal]Hello，friend！{break}Again？\r\nSECOND=Untouched，entry.\r\n' +
+  'SPACING=Hello,world!How are you?{break}Hello , world{break}Wait!Really?\r\n' +
+  'NUMBERS=3.14 1,000 12:30 https://example.com/a,b?x=1\r\n' +
+  'COMMAND_CASE=Hello {anchor Sideways}{s wide}{break extra}{trigger 0}{silent_trigger 3}{^ X}{/^}{femto_obfuscated X}{femto_caseshift extra}{unsupported X}\r\n' +
+  'DUP=Shadowed text\r\ndUp=Active text\r\nREF_ONLY=Needs translation\r\nINHERITED=Own\r\nBLANK=English text\r\nSAME=Identical\r\nOVERRIDE=Own\r\n';
+const french = 'FIRST=Bonjour, ami.\r\nDUP=Identifiant commun\r\nBLANK=\r\nSAME=Identical\r\nOVERRIDE=Modification\r\n';
+const expected = original.replace('Hello，friend！{break}Again？', 'Hello, friend!{break}Again?');
+const encode = text => Buffer.concat([Buffer.from([255, 254]), Buffer.from(text.replace(/^\uFEFF/, ''), 'utf16le')]);
+
+async function run(root, phase = 'project') {
+  const env = {...process.env, CELESTE_FUNCTIONAL_TEST_ROOT: root};
+  delete env.CELESTE_FUNCTIONAL_TEST_RESTART;
+  delete env.CELESTE_FUNCTIONAL_TEST_EMPTY;
+  if (phase === 'restart') env.CELESTE_FUNCTIONAL_TEST_RESTART = '1';
+  if (phase === 'empty') env.CELESTE_FUNCTIONAL_TEST_EMPTY = '1';
+  const child = spawn(join(bundle, 'Contents/MacOS/celeste-dialog-tauri'), ['-ApplePersistenceIgnoreState', 'YES'],
+    {cwd: root, env, stdio: ['ignore', 'pipe', 'pipe']});
+  const closed = processClosed(child);
+  let output = '';
+  let launchError;
+  child.on('error', error => {launchError = error;});
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => {output += bytes;});
+  const timeout = setTimeout(() => child.kill('SIGKILL'), 45000);
+  try {
+    const status = await closed;
+    if (launchError) throw launchError;
+    const result = /^CELESTE_FUNCTIONAL_RESULT (.+)$/m.exec(output);
+    assert.ok(result, 'Tauri functional probe did not report: ' + JSON.stringify(status) + '\n' + output);
+    const report = JSON.parse(result[1]);
+    assert.equal(report.ok, true, report.error ?? output);
+    assert.equal(status.code, 0, output);
+    console.log('PASS packaged Tauri WKWebView — ' + report.phase);
+  } finally {
+    clearTimeout(timeout);
+    await stopProcess(child, closed);
+  }
+}
+
+await withTestDirectory('celeste-tauri-functional-', async directory => {
+  const root = await realpath(directory);
+  const content = await createContent(root);
+  const dependency = join(content, '..', 'Mods', 'FixtureDependency');
+  await addFixtureFont(dependency);
+  await writeFile(join(dependency, 'Dialog', 'French.txt'), 'INHERITED=Inherited translation\nOVERRIDE=Layer override\n');
+  const spanish = 'FIRST=Hola.\r\n';
+  const mod = await createMod(root, 'Review Mod', {'English.txt': encode(original), 'French.txt': french, 'Spanish.txt': spanish}, ['FixtureDependency']);
+  const profile = join(root, 'Profile');
+  await mkdir(profile);
+  const prefs = join(profile, 'editor-preferences.json');
+  await Promise.all([
+    writeFile(join(root, '.celeste-test-owned'), ''),
+    writeFile(prefs, JSON.stringify({recent: [], context: {}, uiLanguage: 'en'})),
+  ]);
+
+  await mkdir(targetDir, {recursive: true});
+  const lock = join(targetDir, '.celeste-functional-lock');
+  await mkdir(lock);
+  try {
+    try {
+      await lstat(bundle);
+      throw new Error('A test bundle already exists at ' + bundle + '. Choose a different CELESTE_TAURI_TEST_TARGET_DIR to preserve it.');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    try {
+      execFileSync(join(repo, 'node_modules/.bin/tauri'),
+        ['build', '--ci', '--target', target, '--bundles', 'app', '--features', 'functional-test',
+          '--config', 'tests/tauri/tauri.conf.json', '--', '--locked'],
+        {cwd: repo, env: {...process.env, CARGO_TARGET_DIR: targetDir, APPLE_SIGNING_IDENTITY: '-'}, stdio: 'inherit'});
+      const identity = execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print CFBundleIdentifier', join(bundle, 'Contents/Info.plist')],
+        {encoding: 'utf8'}).trim();
+      assert.equal(identity, 'io.github.randomquantifier.celeste-dialog-functional-test');
+      await run(root, 'empty');
+      await writeFile(prefs, JSON.stringify({recent: [{content, mod}], context: {}, uiLanguage: 'en'}));
+      await run(root);
+      assert.deepEqual(await readFile(join(mod, 'Dialog/English.txt')), encode(expected));
+      assert.equal(await readFile(join(mod, 'Dialog/French.txt'), 'utf8'), french);
+      assert.equal(await readFile(join(mod, 'Dialog/Spanish.txt'), 'utf8'), spanish);
+      const saved = JSON.parse(await readFile(prefs, 'utf8'));
+      assert.equal(saved.uiLanguage, 'zh-CN');
+      assert.deepEqual(saved.recent.map(({content, mod}) => [content, mod]), [[content, mod]]);
+      await run(root, 'restart');
+    } finally {
+      // Only this specific bundle, known absent before this test, is disposable.
+      await rm(bundle, {recursive: true, force: true, maxRetries: 3});
+    }
+  } finally {
+    await rmdir(lock);
+  }
+});

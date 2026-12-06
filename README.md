@@ -1,8 +1,8 @@
 # Celeste Dialogue Editor · 蔚蓝对话编辑器
 
-A desktop editor for Celeste mod dialogue. This repository builds the experimental desktop edition with a Rust and Tauri 2 host. It shares the React, TypeScript, CodeMirror 6, and Canvas 2D editor with the independently maintained Electron edition.
+A desktop editor for Celeste mod dialogue. Tauri 2 and Rust host the desktop application and all review and release builds. The Electron harness exercises the shared React, TypeScript, CodeMirror 6, and Canvas 2D editor during development.
 
-Use **Source** mode to edit raw dialogue or **Visual** mode to edit by preview page. The editor supports command chips, portrait and emoji previews, dialogue references, localization side by side, rename and reorder with undo, and English and Simplified Chinese interface text. Rust indexes game assets, resolves Everest dependencies and reads selected ZIP entries on demand. Saves preserve source encoding, line endings and unrelated bytes, and reject conflicting disk changes.
+Use **Source** mode to edit raw dialogue or **Visual** mode to edit by preview page. The editor supports command chips, portrait and emoji previews, dialogue references, side-by-side localization, and dialogue ID management with undo for rename, reorder, and deletion. The interface is available in English and Simplified Chinese. Rust indexes game assets, resolves Everest dependencies and reads selected ZIP entries on demand. Saves preserve source encoding, line endings and unrelated bytes, and reject conflicting disk changes.
 
 ## Install the experimental beta
 
@@ -10,13 +10,13 @@ Use the matching package from this repository's Releases page once a beta is pub
 
 | System | Package | Installation and runtime |
 | --- | --- | --- |
-| macOS 14 or later | `Celeste-Dialogue-Editor-0.1.2-mac-arm64.dmg` for Apple Silicon or `-mac-x64.dmg` for Intel | Open the DMG and copy **Celeste Dialogue Editor** to your chosen location. macOS supplies WKWebView. |
-| Windows x64 | `Celeste-Dialogue-Editor-0.1.2-windows-x64.exe` | Run the NSIS installer. It can download the Evergreen WebView2 Runtime if missing, which requires internet access. |
-| Linux x64 | `Celeste-Dialogue-Editor-0.1.2-linux-x64.deb` or `-linux-x64.AppImage` | The Debian package installs with `sudo apt install ./<package>.deb` and uses WebKitGTK 4.1. Make the AppImage executable and launch it. It may require FUSE 2. Builds target Ubuntu 24.04, so older distributions may lack compatible system libraries. |
+| macOS 14 or later | `Celeste-Dialogue-Editor-0.1.3-mac-arm64.dmg` for Apple Silicon or `-mac-x64.dmg` for Intel | Open the DMG and copy **Celeste Dialogue Editor** to your chosen location. macOS supplies WKWebView. |
+| Windows x64 | `Celeste-Dialogue-Editor-0.1.3-windows-x64.exe` | Run the NSIS installer. It can download the Evergreen WebView2 Runtime if missing, which requires internet access. |
+| Linux x64 | `Celeste-Dialogue-Editor-0.1.3-linux-x64.deb` or `-linux-x64.AppImage` | The Debian package installs with `sudo apt install ./<package>.deb` and uses WebKitGTK 4.1. Make the AppImage executable and launch it. It may require FUSE 2. Builds target Ubuntu 24.04, so older distributions may lack compatible system libraries. |
 
 The macOS packages are ad-hoc signed and lack Apple notarization. If Gatekeeper blocks a verified download, use the per-app **Open Anyway** option in **System Settings → Privacy & Security** where available. Windows beta installers are unsigned and may trigger SmartScreen or be blocked by organizational policy. Keep those protections enabled. [Apple installation guidance](https://support.apple.com/en-us/102445) · [Windows installer and WebView2](https://v2.tauri.app/distribute/windows-installer/) · [Linux AppImage requirements](https://v2.tauri.app/distribute/appimage/) · [AppImage FUSE troubleshooting](https://docs.appimage.org/user-guide/troubleshooting/fuse.html)
 
-The two desktop editions use independent identifiers and storage. They share a display name, so keep their app bundles or installation directories separate if installing both. The experimental edition keeps the identifier `io.github.randomquantifier.celeste-dialog-editor-tauri` used by earlier experimental builds.
+The Tauri application keeps the bundle identifier `io.github.randomquantifier.celeste-dialog-editor-tauri` and its existing preferences directory. Electron test results cover the shared renderer in Chromium. Packaged Tauri verification runs the built application in the platform WebView.
 
 ## Open a mod
 
@@ -47,13 +47,17 @@ Choose **English** or **简体中文** under **File → Settings → App languag
 
 The double-ridge brace-mountain mark lives in `assets/app-icon.svg`. The build copies the PNG for the Electron window and the macOS Dock. The packaging assets in `build-resources/` use the same artwork for macOS and Windows. Linux uses the PNG.
 
-## Rename a dialogue ID
+## Dialogue ID Explorer
+
+Choose **New ID** or press **Command+T** on macOS or **Ctrl+T** on Windows/Linux. The shortcut opens or refocuses the input. Press **Enter** to create the ID or use **Escape** or **Cancel** to dismiss it. A new entry is inserted after the current ID in the active language file, or appended when that file has no selected entry.
+
+Click an ID to edit it. **Command/Ctrl-click** toggles IDs in the selection, and **Shift-click** selects a range in the filtered list. Search, language and project changes clear the explicit selection. Right-click a selected row to act on the selection, or right-click another row to select it first. In bilingual mode, **Delete** affects authored entries in the active language. The confirmation shows the language and number of entries. A batch is one **Undo delete** or **Redo delete** step. References are preserved, duplicate definitions must be resolved before deleting the ID, and changes reach disk when you save.
 
 Double-click an ID, choose **Rename** from its context menu, or press **Enter** while the ID row is focused. **Enter** submits the inline form and **Escape** cancels it. In the two-language view, you can rename matching entries in all languages of the active mod. If the scan finds dialogue references, review the count and choose whether to update references in languages whose entry is being renamed.
 
 Undo or redo the rename from the explorer with the normal undo/redo shortcuts, or choose **Undo rename** or **Redo rename** from the File menu. The rename and any included reference updates are one operation. Undo later edits to affected files before undoing the rename. Save the resulting changes with the normal Save or Save All command.
 
-Use **Locate Current Dialogue** to scroll back to the open ID. If a search hides it, the editor clears the search. **New ID** inserts after the current ID in that language file, or appends when that file has no selected entry. Drag IDs to reorder the saved file in the unfiltered, single-language explorer. Comments between entries stay in their existing gaps, and comments within a multiline entry move with it. Ambiguous duplicate IDs cannot be dragged. Use **Undo reorder** and **Redo reorder** in File or the usual undo/redo shortcuts while focused on the explorer.
+Use **Locate Current Dialogue** to scroll back to the open ID. If a search hides it, the editor clears the search. Drag individual IDs to reorder them in the unfiltered, single-language explorer. Comments between entries stay in their existing gaps, and comments within a multiline entry move with it. Ambiguous duplicate IDs cannot be dragged. Use **Undo reorder** and **Redo reorder** in File or the usual undo/redo shortcuts while focused on the explorer.
 
 ## Appearance
 
@@ -75,7 +79,22 @@ The palette styles the application around the Canvas preview. Dialogue colors, p
 - **Wave**, **Shake**, **Impact**, **Large**, **Color**, and **Text speed** work on a selection or on subsequent typing at the caret. Visual Mode groups adjacent text with equal active attributes into runs. Hover over styled text to see its attributes. Place the caret in a run to show its controls. Use **×** to remove an attribute from that run, **+** to add one, or edit the color or multiplier directly. Apply formatting to any partial selection with the toolbar or **+**. Attribute controls leave text selection and wrapping intact.
 - **Source** shows conventional line numbers, syntax, and whitespace. Both modes use the same CodeMirror document, source mapping, clipboard text, and undo history.
 
-The default shortcuts are Command+B for Impact and Command+I for Wave on macOS, with Ctrl equivalents on Windows and Linux. The toolbar shows current shortcuts. Settings accepts CodeMirror key notation and rejects duplicates, standard editing and window combinations, and common Developer Tools accelerators. File shortcuts include **Open** with Command/Ctrl+O, **Save** with Command/Ctrl+S, **Save All** with Shift+Command/Ctrl+S, **Reload** with F5, and **Settings** with Command+Comma on macOS or Ctrl+Comma on Windows and Linux.
+The default shortcuts are Command+B for Impact and Command+I for Wave on macOS, with Ctrl equivalents on Windows and Linux. The toolbar shows current shortcuts. Settings accepts CodeMirror key notation and rejects duplicates, standard editing and window combinations, and common Developer Tools accelerators. File shortcuts include **Open** with Command/Ctrl+O, **New ID** with Command/Ctrl+T, **Save** with Command/Ctrl+S, **Save All** with Shift+Command/Ctrl+S, **Reload** with F5, and **Settings** with Command/Ctrl+Comma. The shortcuts are available with both File menus closed on macOS.
+
+## Dialogue Diagnostics and Problems
+
+Open **Problems** from the status area. The panel starts collapsed. Drag its upper edge to resize it. **Current Entry** is live, and choosing **Current Language** or **Entire Mod** starts a wider scan you can cancel. Filter by rule, language, or severity. Click a finding to navigate to it, use any listed quick fix, or copy the filtered report. Closing the panel keeps completed results until their inputs change.
+
+| Rule | Default | What it checks |
+| --- | --- | --- |
+| English full-width punctuation | On | Uses spacing-aware replacements with individual quick fixes and **Fix All**. |
+| English ASCII punctuation spacing | Off | Checks for missing spaces after punctuation and extra spaces before it. |
+| Missing glyphs | On | Checks effective bitmap font coverage, groups repeated characters, and offers **Copy missing characters**. |
+| Command validation | On | Checks known vanilla commands where the syntax or arguments can be validated reliably. Triggers and unsupported commands are excluded. |
+| Duplicate dialogue IDs | On | Finds repeated IDs within one active mod language file and opens shadowed definitions read-only. |
+| Missing translations | Off | Compares authored IDs against selected targets, counting empty authored entries and offering **Create entry** for eligible missing IDs. |
+
+Configure each rule in **File → Settings**. For missing translations, choose a reference language and one or more target languages. Inherited translations do not satisfy authored coverage. See the [dialogue behavior guide](docs/dialogue-behavior.md) for details.
 
 ## Preview, localize, and save
 
@@ -99,8 +118,8 @@ The preview builds an asset stack from vanilla, resolved dependencies, manually 
 
 - `src-tauri/src/` owns native project authorization, filesystem access, dependency resolution, archive indexing, binary IPC and revision-safe saves.
 - `src/renderer/tauri-entry.ts` implements the typed desktop bridge. `src/renderer/` and `src/core/` keep editor state, UTF-16 source maps, dialogue compilation, and Canvas rendering.
-- `src/main/` and `tests/electron-smoke.mjs` provide the pinned Electron behavior baseline and shared renderer regression coverage. Run the Electron harness with local fixtures using `CELESTE_CONTENT_DIR=/path/to/Content npm run smoke`.
-- Use `node tests/resource-parity.mjs /path/to/Content /path/to/Mods/UnpackedMod` to compare ordered resource layers, warnings and bytes against the pinned Electron checkout. `CELESTE_ELECTRON_BASELINE` overrides the default sibling checkout path.
+- `src/main/` and `tests/electron-smoke.mjs` provide the pinned Electron behavior baseline and shared renderer regression coverage. Run the Electron harness with generated fixtures using `npm run smoke`. See the [testing guide](docs/testing.md) for packaged Tauri verification, benchmarks, and opt-in game compatibility checks.
+- Use `CELESTE_TEST_REAL=1 node tests/resource-parity.mjs /path/to/Content /path/to/Mods/UnpackedMod` to compare ordered resource layers, warnings and bytes against the pinned Electron checkout. `CELESTE_ELECTRON_BASELINE` overrides the default sibling checkout path.
 
 The [architecture proposal](docs/tauri-architecture.md), [paired performance results](docs/tauri-milestone-3.md#repeated-macos-performance-comparison) and [release checklist](docs/experimental-release.md) describe the implementation and verification. In 12 alternating macOS ARM64 launches, median first preview was 6.13 s in Electron and 1.22 s in the experimental edition. Total observed app-and-helper RSS was 853 MiB and 633 MiB respectively. The run used warmed filesystem caches, and RSS counts shared pages in more than one process. Two animation frames also span different amounts of wall time in the two engines.
 
@@ -108,11 +127,22 @@ The [architecture proposal](docs/tauri-architecture.md), [paired performance res
 
 The active mod must be unpacked. Mod DLLs, runtime-defined sprite banks, Everest hooks and the enabled-mod blacklist are outside the standalone asset model. The preview models textbox behavior. Runtime cutscenes and map-specific state can add behavior the editor cannot reproduce. Resource indexes are rebuilt on refresh.
 
-Instrumented ARM64 macOS packages verified UI scaling, restart persistence, editing and preview interactions, and the Open flow with simulated input and dialog responses. Intel Rust tests ran under Rosetta. A Windows WebView2 tester confirmed the Visual Mode fix for clicks near page ends. Broader installer and clean-machine runtime checks remain for Windows, Linux, native Intel macOS, and macOS 14. Physical shortcut delivery, native picker and discard confirmation, real WKWebView CJK composition, and physical dragging at increased scale still need direct testing. See the [platform status](docs/tauri-milestone-3.md#packaging-and-platform-status).
+The v0.1.3 features passed manual acceptance in macOS ARM64 review builds. The packaged regression suite uses WKWebView and injected AppKit key events. Intel Rust tests for earlier versions ran under Rosetta, and a Windows WebView2 tester confirmed an earlier Visual Mode fix. The v0.1.3 hosted installers and clean-machine runtime checks for Windows, Linux, native Intel macOS, and macOS 14 remain pending. See the [platform status](docs/tauri-milestone-3.md#packaging-and-platform-status).
 
 For caret and preview troubleshooting, enable **File → Settings → Visual click diagnostics**. Capture is off by default.
 
-See [third-party notices](THIRD-PARTY-NOTICES.md) and the [v0.1.2 experimental beta notes](docs/releases/0.1.2.md).
+See [third-party notices](THIRD-PARTY-NOTICES.md) and the [v0.1.3 experimental beta notes](docs/releases/0.1.3.md).
+
+## 简体中文使用说明
+
+通过 **文件 → 打开** 选择已解包的模组，按提示选择《蔚蓝》的安装目录或 `Content` 目录。在 **源文本** 和 **可视化** 模式之间切换，也可以并排编辑两种语言。正式分发包均使用 Tauri。Electron 用于开发与回归测试。各平台的安装包见[上方安装说明](#install-the-experimental-beta)。
+
+- **问题面板**在状态栏打开，默认折叠，可拖动上缘调整高度。当前条目实时检查，选择当前语言或整个模组后开始扫描。可以按规则、语言和严重程度筛选，跳转到问题位置，使用可用的快速修复，或复制报告。
+- **诊断规则**包括英文全角标点、英文半角标点空格、位图字体缺字、已知原版指令、重复对话 ID 和缺失翻译。各项可在 **文件 → 设置** 中单独配置。半角标点空格与缺失翻译默认关闭。翻译检查以当前模组编写的条目为准，需选择参考语言与目标语言。
+- **对话 ID 列表**支持 **Cmd/Ctrl+T** 新建或重新聚焦输入框，**Enter** 添加，**Escape** 或 **取消** 关闭。用 **Cmd/Ctrl+点击** 切换选中状态，用 **Shift+点击** 选择连续范围。更改搜索、语言或项目会清除多选。右键可删除当前语言中选中的已编写条目。批量删除可一次撤销或重做，保存后才会写入文件。
+- **常用快捷键**包括 **Cmd/Ctrl+O** 打开，**Cmd/Ctrl+S** 保存，**Shift+Cmd/Ctrl+S** 保存全部，**F5** 重新加载，**Cmd/Ctrl+,** 打开设置。在 macOS 上无需先打开「文件」菜单。
+
+参阅 [v0.1.3 更新说明](docs/releases/0.1.3.md#简体中文)和[测试指南](docs/testing.md)。
 
 ## License
 

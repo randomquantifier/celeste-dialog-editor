@@ -14,3 +14,26 @@ These observations come from the locally installed vanilla Celeste assembly and 
 4. `Textbox.Render` draws the portrait only when it exists. With the portrait cleared, it positions the text using the full-width no-portrait area and applies no portrait-side offset. The constructor still wraps the dialogue using the usual narrower width reserved at parse time for potential portraits, including dialogue with no portrait commands at all.
 
 The editor likewise shows the default textbox with no portrait or portrait-side offset, and uses the normal narrower compile width. The editor additionally reports an unknown-portrait diagnostic when portrait assets are loaded. Its preview skips the game's close/reopen transition. A sprite that exists but has a missing expression or texture is a separate case.
+
+## Supplementary Unicode in the preview
+
+The current bitmap preview looks up glyphs by UTF-16 code unit. A supplementary character therefore reaches lookup as two surrogate halves. Preview output and its missing-glyph notes can differ from a whole-code-point coverage check. Milestone 1 leaves this rendering behavior unchanged.
+
+
+## Missing characters in Problems
+
+The Missing glyphs rule checks the selected bitmap face and size after applying the existing font layers. It reports whole Unicode code points, groups repeats in each entry, and copies the unique characters in the current Problems view. An unavailable bitmap font shows a coverage status instead of a list of presumed missing characters. For text reached through an insert, Problems can reveal the authored insertion point in the current entry. Bitmap preview rendering still uses the UTF-16 lookup described above.
+
+## Command, duplicate ID, and translation checks
+
+Command validation is on by default. It checks authored commands with clear requirements, including line and page breaks, simple formatting tags, named anchors, spacing, and commands that need an argument. Triggers, the allowlisted Bits & Bolts and Femto Helper commands, and other unsupported commands are excluded. Problems selects the original command in the editor. The preview retains its existing command handling.
+
+Duplicate ID detection is on by default. It compares case-insensitive IDs within each active mod language file. The parser keeps every definition, and the last definition remains active. Use **Go to definition** to inspect an earlier definition’s original source and file line in a read-only dialog, or to open the active definition in the editor.
+
+Translation coverage is off by default. In Settings, enable **Check authored translation entries**, choose the reference language, and select the target files for this mod. Every authored reference ID is checked against the active mod’s target file. An inherited string leaves a gap, while an empty authored entry satisfies coverage. Identical translations are accepted. Current Entry compares the selected ID. Current Language compares a selected target, or all selected targets when scanning the reference language. Entire Mod compares all selected targets. **Create entry** adds an empty entry to the target draft when the ID follows the editor’s new-entry rules.
+
+## Dialogue ID selection and deletion
+
+Click an ID to edit it. Cmd/Ctrl-click toggles IDs in the selection, and Shift-click selects a range in the filtered list. Modified clicks keep the current entry in the editor. Changing the search, language, or project clears the explicit selection. Dragging moves the individual row.
+
+The context menu deletes authored definitions from the active language. The confirmation identifies the file and reports selected IDs that have no authored entry there. Resolve duplicate definitions before deleting an ID with more than one definition. A batch is one explorer undo step. Save writes the result to disk and dialogue references stay as authored.

@@ -46,7 +46,9 @@ export function RenameEntry({name, allLanguages, localization, review, updateRef
   </form>;
 }
 
-export function RenameMenu({x, y, rename, close}: {x: number; y: number; rename(): void; close(restoreFocus: boolean): void}) {
+export function EntryMenu({x, y, count, rename, remove, close}: {
+  x: number; y: number; count: number; rename?: () => void; remove: () => void; close(restoreFocus: boolean): void;
+}) {
   const button = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     button.current?.focus();
@@ -57,8 +59,42 @@ export function RenameMenu({x, y, rename, close}: {x: number; y: number; rename(
     return () => document.removeEventListener('pointerdown', outside);
   }, [close]);
   return <div className="entry-context-menu" role="menu" aria-label={t('Dialogue ID actions')}
-    style={{left: `clamp(4px, ${x}px, calc(100vw - 142px))`, top: `clamp(4px, ${y}px, calc(100vh - 44px))`}}
-    onKeyDown={event => {if (event.key === 'Escape') {event.stopPropagation(); close(true);}}}>
-    <button ref={button} type="button" role="menuitem" onClick={rename}>{t('Rename')}</button>
+    style={{left: `clamp(4px, ${x}px, calc(100vw - 190px))`, top: `clamp(4px, ${y}px, calc(100vh - 92px))`}}
+    onKeyDown={event => {
+      if (event.key === 'Escape') {event.stopPropagation(); close(true);}
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const next = event.target === button.current ? button.current?.nextElementSibling : button.current;
+        if (next instanceof HTMLButtonElement) next.focus();
+      }
+    }}>
+    {count > 1 && <span className="entry-menu-count">{t('{count} IDs selected', {count})}</span>}
+    {rename && <button ref={button} type="button" role="menuitem" onClick={rename}>{t('Rename')}</button>}
+    <button ref={rename ? undefined : button} type="button" role="menuitem" onClick={remove}>{t('Delete')}</button>
   </div>;
+}
+
+export function DeleteEntries({language, count, skipped, inherited, cancel, confirm}: {
+  language: string; count: number; skipped: number; inherited: number; cancel(): void; confirm(): void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
+  return <dialog ref={dialog} className="settings delete-entries" aria-labelledby="delete-entries-title"
+    onCancel={event => {event.preventDefault(); cancel();}}>
+    <div className="dialog-title"><h2 id="delete-entries-title">{t('Delete dialogue IDs')}</h2></div>
+    <div className="settings-fields">
+      <span>{t(count === 1 ? 'Delete 1 authored entry from {language}?' : 'Delete {count} authored entries from {language}?', {count, language})}</span>
+      {!!skipped && <span>{t('{count} selected IDs have no authored entry in this language and will be kept.', {count: skipped})}</span>}
+      {!!inherited && <span>{t('Inherited dialogue may become active for {count} IDs.', {count: inherited})}</span>}
+      <span>{t('Dialogue references will be kept. Save to write the deletion to disk.')}</span>
+    </div>
+    <div className="dialog-actions">
+      <button type="button" autoFocus className="button" onClick={cancel}>{t('Cancel')}</button>
+      <button type="button" className="button" onClick={confirm}>{t('Delete')}</button>
+    </div>
+  </dialog>;
 }

@@ -299,13 +299,15 @@ dependencies = [
 
 [[package]]
 name = "celeste-dialog-tauri"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "crc32fast",
  "flate2",
  "icu_collator",
  "icu_locale",
  "indexmap 2.14.2",
+ "objc2-app-kit",
+ "objc2-foundation",
  "percent-encoding",
  "rawzip",
  "rustix",

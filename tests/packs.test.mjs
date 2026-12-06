@@ -128,14 +128,19 @@ test('ZIP dependency resources are read lazily by indexed paths and editable dia
 });
 
 
-const installedContent = process.env.CELESTE_CONTENT_DIR;
-test('installed CanvasContest resolves LuckyHelper 0.33.4 and logs Soupeline64 separately', {skip: !installedContent}, async context => {
-  const mods = join(dirname(installedContent), 'Mods');
+import {gameContent, installedMods, readable, realResources, testPrerequisites} from './support/real-resources.mjs';
+
+test('installed CanvasContest resolves LuckyHelper 0.33.4 and logs Soupeline64 separately', {skip: !realResources && 'Set CELESTE_TEST_REAL=1 to opt in'}, async context => {
+  const installedContent = await testPrerequisites(context, () => gameContent(process.env.CELESTE_CONTENT_DIR));
+  if (!installedContent) return;
+  const mods = installedMods(installedContent);
   const lucky = join(mods, '[Helper] LuckyHelper.zip');
   const soup = join(mods, 'Soupeline64.zip');
   const canvas = join(mods, 'CanvasContest');
-  const installed = await Promise.all([lucky, soup, join(canvas, 'everest.yaml')].map(file => readFile(file).catch(() => undefined)));
-  if (installed.some(bytes => !bytes)) {context.skip('Local LuckyHelper, Soupeline64, or CanvasContest fixture is absent.'); return;}
+  if (!await testPrerequisites(context, async () => {
+    await Promise.all([lucky, soup, join(canvas, 'everest.yaml')].map(file => readable(file)));
+    return true;
+  })) return;
   const metadata = await discoverMetadata(lucky);
   assert.equal(metadata.issue, undefined);
   assert.equal(metadata.modules[0].name, 'LuckyHelper');

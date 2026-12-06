@@ -6,6 +6,8 @@ import {compile, mergeFontLayers, originAtGlyph, portraitAt, positionAtSource, p
 import {DialogueDocument} from '../src/core/document.ts';
 import {animationFrames, decodeData, readAtlas} from '../src/core/atlas.ts';
 
+import {gameContent, MissingPrerequisite, readable, realResources, testPrerequisites} from './support/real-resources.mjs';
+
 const root = process.env.CELESTE_DIALOG_DIR;
 const content = process.env.CELESTE_CONTENT_DIR;
 const fixtureFont = {
@@ -100,11 +102,22 @@ function readExport(bytes) {
   return {id, face, size, split, commas, periods, entries};
 }
 
-test('supplied corpus matches shipped exports and compiles against each language’s bitmap metrics', {skip: !root}, async context => {
-  const fontsDir = join(root, 'Fonts');
-  const fonts = await Promise.all((await readdir(fontsDir)).filter(file => file.endsWith('.fnt')).map(async file =>
+test('supplied corpus matches shipped exports and compiles against each language’s bitmap metrics', {skip: !realResources && 'Set CELESTE_TEST_REAL=1 to opt in'}, async context => {
+  const input = await testPrerequisites(context, async () => {
+    await readable(root, 'CELESTE_DIALOG_DIR');
+    const fontsDir = join(root, 'Fonts');
+    await readable(fontsDir);
+    const files = (await readdir(root)).filter(file => file.endsWith('.txt'));
+    const fonts = (await readdir(fontsDir)).filter(file => file.endsWith('.fnt'));
+    if (!fonts.length || files.length < 10) throw new MissingPrerequisite('The corpus needs ten dialogue files and bitmap font definitions');
+    await Promise.all(files.flatMap(file => [readable(join(root, file)), readable(join(root, file + '.export'))]));
+    await Promise.all(fonts.map(file => readable(join(fontsDir, file))));
+    return {fontsDir, files, fonts};
+  });
+  if (!input) return;
+  const {fontsDir, files} = input;
+  const fonts = await Promise.all(input.fonts.map(async file =>
     readFont(await readFile(join(fontsDir, file), 'utf8'), file)));
-  const files = (await readdir(root)).filter(file => file.endsWith('.txt'));
   assert.equal(files.length, 10);
   let total = 0;
   let glyphs = 0;
@@ -152,11 +165,14 @@ test('supplied corpus matches shipped exports and compiles against each language
   context.diagnostic(total + ' entries, ' + pages + ' pages, ' + glyphs + ' glyph nodes');
 });
 
-test('installed atlas contains usable Renogare pages and vanilla portrait/textbox pixels', {skip: !content}, async () => {
-  const directory = join(content, 'Graphics', 'Atlases');
+test('installed atlas contains usable Renogare pages and vanilla portrait/textbox pixels', {skip: !realResources && 'Set CELESTE_TEST_REAL=1 to opt in'}, async context => {
+  const root = await testPrerequisites(context, () => gameContent(content));
+  if (!root) return;
+  const directory = join(root, 'Graphics', 'Atlases');
   const gui = readAtlas(await readFile(join(directory, 'Gui.meta')), true);
   const guiPage = gui.get('renogare64_0');
   assert.ok(guiPage && gui.has('renogare192_0'));
+  if (!await testPrerequisites(context, async () => {await readable(join(directory, guiPage.file)); return true;})) return;
   const guiPixels = decodeData(await readFile(join(directory, guiPage.file)));
   assert.ok(guiPage.x + guiPage.width <= guiPixels.width);
   assert.ok(guiPage.y + guiPage.height <= guiPixels.height);
@@ -164,6 +180,7 @@ test('installed atlas contains usable Renogare pages and vanilla portrait/textbo
   for (const key of ['madeline/normal00', 'madeline/normal04', 'textbox/madeline', 'textbox/default']) {
     const region = portraits.get(key);
     assert.ok(region, key);
+    if (!await testPrerequisites(context, async () => {await readable(join(directory, region.file)); return true;})) return;
     const texture = decodeData(await readFile(join(directory, region.file)));
     assert.equal(texture.width, region.width, key);
     assert.equal(texture.height, region.height, key);

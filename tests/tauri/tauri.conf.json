@@ -1,0 +1,10 @@
+{
+  "productName": "Celeste Dialogue Functional Test",
+  "identifier": "io.github.randomquantifier.celeste-dialog-functional-test",
+  "build": {
+    "beforeBundleCommand": null
+  },
+  "bundle": {
+    "resources": []
+  }
+}

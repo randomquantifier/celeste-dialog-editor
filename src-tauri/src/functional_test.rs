@@ -1,0 +1,162 @@
+// Compiled only for the repository's disposable functional-test bundle.
+use crate::{Paths, Result};
+use std::path::{Path, PathBuf};
+use tauri::{utils::config::AppDirectoriesOverride, Context, Manager, WebviewWindow, Wry};
+
+const ID: &str = "io.github.randomquantifier.celeste-dialog-functional-test";
+const SCRIPT: &str = include_str!("../../tests/tauri/checks.js");
+
+pub fn configure(context: &mut Context<Wry>) {
+    assert_eq!(
+        context.config().identifier,
+        ID,
+        "the functional test feature requires the dedicated test bundle config"
+    );
+    let root = std::env::var_os("CELESTE_FUNCTIONAL_TEST_ROOT")
+        .expect("the functional test runner must provide a disposable directory");
+    let root = PathBuf::from(root)
+        .canonicalize()
+        .expect("resolve test root");
+    assert!(
+        root.file_name().is_some_and(|name| name
+            .to_string_lossy()
+            .starts_with("celeste-tauri-functional-"))
+            && root.join(".celeste-test-owned").is_file(),
+        "missing disposable test root marker"
+    );
+    let profile = root.join("Profile");
+    assert_eq!(
+        profile.canonicalize().expect("resolve test profile"),
+        profile
+    );
+    context.config_mut().app.app_directories_override = Some(AppDirectoriesOverride::Root(profile));
+}
+
+pub fn check_paths(preference_file: &Path, paths: &Paths) -> Result<()> {
+    let root = preference_file
+        .parent()
+        .and_then(Path::parent)
+        .expect("configured disposable test root");
+    fn matches(path: &Path, expected: &Path) -> bool {
+        path.canonicalize().is_ok_and(|path| path == expected)
+    }
+    if matches(&paths.content, &root.join("Fixture Game/Content"))
+        && matches(&paths.editable, &root.join("Review Mod"))
+        && paths.extras.is_empty()
+    {
+        Ok(())
+    } else {
+        Err("The functional test only opens its generated project".into())
+    }
+}
+
+pub fn script() -> String {
+    let restart = std::env::var_os("CELESTE_FUNCTIONAL_TEST_RESTART").is_some();
+    let empty = std::env::var_os("CELESTE_FUNCTIONAL_TEST_EMPTY").is_some();
+    format!(
+        "window.__celesteTestRestart = {restart}; window.__celesteTestEmpty = {empty};\n{SCRIPT}"
+    )
+}
+
+pub fn collect(window: WebviewWindow) {
+    const POLL: &str = "(() => {
+        const key = window.__celesteFunctionalNativeKey;
+        delete window.__celesteFunctionalNativeKey;
+        return window.__celesteFunctionalResult ?? key ?? null;
+    })()";
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let app = window.app_handle().clone();
+        if window
+            .eval_with_callback(POLL, move |result| {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&result) {
+                    if value.is_object() {
+                        println!("CELESTE_FUNCTIONAL_RESULT {value}");
+                        app.exit(if value["ok"] == true { 0 } else { 1 });
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Some(request) = value.as_str() {
+                        let menu_only = request.starts_with("menu:");
+                        if let Some(key) =
+                            NativeKey::parse(request.strip_prefix("menu:").unwrap_or(request))
+                        {
+                            let request = request.to_owned();
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = app.run_on_main_thread(move || {
+                                    match key.post(&window, menu_only) {
+                                        Ok(true) => {}
+                                        Ok(false) => {
+                                            // Activating a freshly launched app can take another AppKit run-loop turn.
+                                            let request = serde_json::json!(request);
+                                            let _ = window.eval(format!("window.__celesteFunctionalNativeKey ??= {request}"));
+                                        }
+                                        Err(error) => {
+                                            let result = serde_json::json!({"ok": false, "error": format!("{request}: {error}")});
+                                            println!("CELESTE_FUNCTIONAL_RESULT {result}");
+                                            window.app_handle().exit(1);
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+            })
+            .is_err()
+        {
+            break;
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+struct NativeKey(
+    u16,
+    &'static str,
+    &'static str,
+    objc2_app_kit::NSEventModifierFlags,
+);
+
+#[cfg(target_os = "macos")]
+impl NativeKey {
+    fn parse(key: &str) -> Option<Self> {
+        use objc2_app_kit::NSEventModifierFlags as Modifiers;
+        let cmd = Modifiers::Command;
+        Some(match key {
+            "open" => Self(31, "o", "o", cmd),
+            "new-id" => Self(17, "t", "t", cmd),
+            "settings" => Self(43, ",", ",", cmd),
+            "save" => Self(1, "s", "s", cmd),
+            "save-all" => Self(1, "S", "s", cmd | Modifiers::Shift),
+            "reload" => Self(96, "\u{f708}", "\u{f708}", Modifiers::Function),
+            "escape" => Self(53, "\u{1b}", "\u{1b}", Modifiers::empty()),
+            "enter" => Self(36, "\r", "\r", Modifiers::empty()),
+            _ => return None,
+        })
+    }
+
+    fn post(self, window: &WebviewWindow, menu_only: bool) -> Result<bool> {
+        use objc2_app_kit::{NSApplication, NSEvent, NSEventType};
+        use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
+        let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+        let Some(key_window) = app.keyWindow() else {
+            window.set_focus().map_err(|error| error.to_string())?;
+            return Ok(false);
+        };
+        for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                kind, NSPoint::ZERO, self.3, 0., key_window.windowNumber(), None, &NSString::from_str(self.1),
+                &NSString::from_str(self.2), false, self.0,
+            ).ok_or("could not create native keyboard test event")?;
+            if menu_only {
+                return app
+                    .mainMenu()
+                    .filter(|menu| menu.performKeyEquivalent(&event))
+                    .map(|_| true)
+                    .ok_or_else(|| "native menu rejected its key equivalent".into());
+            }
+            app.postEvent_atStart(&event, false);
+        }
+        Ok(true)
+    }
+}

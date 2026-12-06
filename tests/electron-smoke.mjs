@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFile, spawn} from 'node:child_process';
 import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {once} from 'node:events';
 import {createRequire} from 'node:module';
 import {promisify} from 'node:util';
 import {tmpdir} from 'node:os';
@@ -9,17 +8,18 @@ import {join, resolve} from 'node:path';
 import {builtinThemes} from '../src/theme.ts';
 import {setTimeout as wait} from 'node:timers/promises';
 
-const content = process.env.CELESTE_CONTENT_DIR;
-if (!content) throw new Error('Set CELESTE_CONTENT_DIR to the installed game Content folder.');
-const packaged = process.env.CELESTE_EDITOR_EXECUTABLE;
-const electron = packaged ? resolve(packaged) : createRequire(import.meta.url)('electron');
+import {addFixtureFont, createContent, createMod} from './support/fixtures.mjs';
+import {processClosed, stopProcess} from './support/process.mjs';
+import {dialogueFile, gameContent, MissingPrerequisite, optionalCheck, readable, realResources, requireDialogueIds} from './support/real-resources.mjs';
+
+const electron = createRequire(import.meta.url)('electron');
 const root = await mkdtemp(join(tmpdir(), 'celeste-editor-smoke-'));
 const profile = join(root, 'profile');
 const mod = join(root, 'Example Mod');
 const sourceFile = join(mod, 'Dialog', 'English.txt');
 const frenchPath = join(mod, 'Dialog', 'French.txt');
 const frenchSource = '# untouched French\r\nFR_ONLY=Autre\r\nMOD_FIRST=Bonjour{trigger 2}\r\n' +
-  'RENAME_ME=Avant\r\nRENAME_REF={+RENAME_ME}\r\n';
+  'RENAME_ME=Avant\r\nRENAME_REF={+RENAME_ME}\r\nPUNCTUATION=Salut，ami！\r\n';
 const spanishPath = join(mod, 'Dialog', 'Spanish.txt');
 const spanishSource = 'RENAME_ME=Antes\r\nRENAME_REF={+RENAME_ME}\r\n';
 const source = '\uFEFF# untouched\r\nMOD_FIRST=[MADELINE left normal]{+SHARED}{n}Tail{.50}{>> 2}swift{>>}{break}Second page{trigger 1}\r\n' +
@@ -27,24 +27,17 @@ const source = '\uFEFF# untouched\r\nMOD_FIRST=[MADELINE left normal]{+SHARED}{n
   'VISUAL_RUNS={big}Alpha bravo charlie{/big} {#red}{>> 2}{*}{!}{~}{big}X{/big}{/~}{/!}{/*}{>>}{#}{n}Next {+SHARED}{.25}' +
   '{break}[MADELINE left normal]Second{n}{~}' + 'long wrapped dialogue '.repeat(7).trimEnd() + '{/~}\r\n' +
   'RENAME_ME=Before\r\n# retain comment {+RENAME_ME}\nRENAME_REF={+ RENAME_ME}\r\n' +
-  'VISUAL_BOUNDARY=First card ends here.\n  Second card ends here.\r\n   Third card starts here.\r\n';
+  'VISUAL_BOUNDARY=First card ends here.\n  Second card ends here.\r\n   Third card starts here.\r\n' +
+  'PUNCTUATION=Hi，friend！{~}Next{/~}{break}Again？{+SHARED}\r\n' +
+  'OTHER_PUNCTUATION=One line.\r\n  Another，line.\r\n';
 const retiredTheme = {...builtinThemes[0].theme, name: 'Retired custom theme'};
 const retiredAppearance = {selected: 'custom-00000000-0000-0000-0000-000000000001',
   presets: [{id: 'custom-00000000-0000-0000-0000-000000000001', theme: retiredTheme}]};
 const portraitFolder = join(mod, 'Graphics', 'Atlases', 'Portraits', 'probe');
-await Promise.all([mkdir(profile), mkdir(join(mod, 'Dialog'), {recursive: true}), mkdir(portraitFolder, {recursive: true})]);
-await Promise.all([
-  writeFile(join(profile, 'editor-preferences.json'), JSON.stringify({recent: [{content: resolve(content), mod}], context: {}, appearance: retiredAppearance})),
-  writeFile(sourceFile, source),
-  writeFile(join(mod, 'everest.yaml'), '- Name: SmokeMod\n  Dependencies: [{Name: MissingSmokeGameplayHelper, Version: 1.0}]'),
-  writeFile(frenchPath, frenchSource),
-  writeFile(spanishPath, spanishSource),
-  writeFile(join(mod, 'Graphics', 'Portraits.xml'),
-    '<Sprites><portrait_probe path="probe/"><Center/><Loop id="idle_normal" path="normal" delay="0.1" frames="0"/></portrait_probe></Sprites>'),
-  writeFile(join(portraitFolder, 'normal00.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAKAAAACgCAYAAACLz2ctAAABsUlEQVR4nO3SIQEAIBDAwE9BKvr3IAHEmODE+YnNWftCZeoA/mZAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYk9QBMmxWZ79VoOAAAAABJRU5ErkJggg==', 'base64')),
-]);
 
 let processHandle;
+let closed;
+let launchError;
 let socket;
 const uncaught = [];
 
@@ -62,11 +55,18 @@ async function launch(expected = 'MOD_FIRST') {
   // Keep the render clock running when the test window is occluded by the desktop.
   processHandle = spawn(electron, ['--remote-debugging-port=0', '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding', '--disable-background-timer-throttling',
-    '--user-data-dir=' + profile, ...(packaged ? [] : [process.cwd()])],
-    {stdio: ['ignore', 'ignore', 'pipe'],
-      env: packaged && process.platform === 'darwin' ? {...process.env, PATH: '/usr/bin:/bin:/usr/sbin:/sbin'} : process.env});
+    '--user-data-dir=' + profile, process.cwd(),
+    ...(process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])],
+    {stdio: ['ignore', 'ignore', 'pipe']});
+  launchError = undefined;
+  processHandle.on('error', error => {launchError = error;});
+  closed = processClosed(processHandle);
   processHandle.stderr.setEncoding('utf8').on('data', text => { log += text; });
-  const address = await eventually(() => log.match(/DevTools listening on ws:\/\/([^/]+)\//)?.[1], () => log);
+  const address = await eventually(() => {
+    if (launchError) throw launchError;
+    if (processHandle.exitCode !== null) throw new Error('Electron exited before DevTools started: ' + log);
+    return log.match(/DevTools listening on ws:\/\/([^/]+)\//)?.[1];
+  }, () => log);
   const target = await eventually(async () => {
     const list = await fetch('http://' + address + '/json/list').then(response => response.json()).catch(() => []);
     return list.find(item => item.type === 'page' && item.url.endsWith('/index.html'));
@@ -90,7 +90,7 @@ async function launch(expected = 'MOD_FIRST') {
     else request.resolve(message.result);
   });
   socket.addEventListener('close', () => {
-    for (const request of requests.values()) request.reject(new Error('DevTools connection closed.'));
+    for (const request of requests.values()) request.reject(new Error('DevTools connection closed. ' + log.slice(-1200)));
     requests.clear();
   });
   const call = (method, params = {}) => new Promise((resolve, reject) => {
@@ -114,14 +114,22 @@ async function launch(expected = 'MOD_FIRST') {
 
 async function stop() {
   socket?.close();
-  if (processHandle && processHandle.exitCode === null && !processHandle.signalCode) {
-    const exit = once(processHandle, 'exit');
-    processHandle.kill('SIGKILL');
-    await exit;
-  }
+  await stopProcess(processHandle, closed);
 }
 
 try {
+  const content = await createContent(root);
+  await Promise.all([mkdir(profile), mkdir(join(mod, 'Dialog'), {recursive: true}), mkdir(portraitFolder, {recursive: true})]);
+  await Promise.all([
+    writeFile(join(profile, 'editor-preferences.json'), JSON.stringify({recent: [{content: resolve(content), mod}], context: {}, appearance: retiredAppearance})),
+    writeFile(sourceFile, source),
+    writeFile(join(mod, 'everest.yaml'), '- Name: SmokeMod\n  Dependencies: [{Name: MissingSmokeGameplayHelper, Version: 1.0}, {Name: FixtureDependency, Version: 1.0}]'),
+    writeFile(frenchPath, frenchSource),
+    writeFile(spanishPath, spanishSource),
+    writeFile(join(mod, 'Graphics', 'Portraits.xml'),
+      '<Sprites><portrait_probe path="probe/"><Center/><Loop id="idle_normal" path="normal" delay="0.1" frames="0"/></portrait_probe></Sprites>'),
+    writeFile(join(portraitFolder, 'normal00.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAKAAAACgCAYAAACLz2ctAAABsUlEQVR4nO3SIQEAIBDAwE9BKvr3IAHEmODE+YnNWftCZeoA/mZAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYkZUBSBiRlQFIGJGVAUgYk9QBMmxWZ79VoOAAAAABJRU5ErkJggg==', 'base64')),
+  ]);
   const {call, evaluate, until} = await launch();
   assert.deepEqual(JSON.parse(await readFile(join(profile, 'retired-appearance.json'), 'utf8')), retiredAppearance);
   assert.equal(await evaluate("document.querySelector('.preview').textContent.includes('MissingSmokeGameplayHelper')"), false);
@@ -149,21 +157,22 @@ try {
     const ctx = canvas.getContext('2d');
     const pixels = ctx.getImageData(442, 115, 1000, 155);
     const face = ctx.getImageData(95, 100, 210, 204).data;
-    let ink = 0, red = 0, point;
+    let ink = 0, red = 0, firstX = 1000, firstY = 155;
     for (let i = 0; i < pixels.data.length; i += 4) {
       const p = pixels.data;
       if (p[i] > 190 && Math.abs(p[i] - p[i+1]) <= 2 && Math.abs(p[i] - p[i+2]) <= 2) {
         ink++;
-        if (!point && p[i + 16] > 190 && p[i + 4*pixels.width*4] > 190) {
-          point = [444 + (i/4) % pixels.width, 117 + Math.floor(i/4/pixels.width)];
-        }
+        firstX = Math.min(firstX, (i / 4) % pixels.width);
+        firstY = Math.min(firstY, Math.floor(i / 4 / pixels.width));
       }
     }
     for (let i = 0; i < face.length; i += 4) {
       if (face[i] > 120 && face[i] > face[i+1] * 1.5 && face[i] > face[i+2] * 1.3) red++;
     }
     const r = canvas.getBoundingClientRect();
-    return {ink, red, rect: r.toJSON(), point: point && [r.left + point[0]*r.width/canvas.width, r.top + point[1]*r.height/canvas.height]};
+    // Aim inside the first generated glyph's hit box, away from its thin painted outline.
+    return {ink, red, point: [r.left + (442 + firstX + 6)*r.width/canvas.width,
+      r.top + (115 + firstY + 12)*r.height/canvas.height]};
   })()`);
   assert.ok(counts.ink > 100 && counts.red > 500, JSON.stringify(counts));
   assert.ok(counts.point, JSON.stringify(counts));
@@ -296,6 +305,160 @@ try {
     await clickPoint(point);
     await until("document.querySelector('.visual-page-header[data-page=\"1\"]')?.getAttribute('aria-current') === 'true' && / · 1 \\/ /.test(document.querySelector('.panel-meta').textContent)");
   }
+  async function hoverWarning(selector, expected) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await call('Input.dispatchMouseEvent', {type: 'mouseMoved', ...await at('.source-pane .panel-heading')});
+      await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+      const point = await at(selector);
+      if (!await evaluate(`Boolean(document.elementFromPoint(${point.x}, ${point.y})?.closest(${JSON.stringify(selector)}))`)) continue;
+      await call('Input.dispatchMouseEvent', {type: 'mouseMoved', ...point});
+      await wait(450);
+      if (await evaluate(expected)) return;
+    }
+    await until(expected);
+  }
+  await evaluate("document.querySelector('[data-entry-id=PUNCTUATION]').click()");
+  const originalPunctuation = 'Hi，friend！{~}Next{/~}{break}Again？{+SHARED}';
+  const warnings = n => until(`document.querySelectorAll('.punctuation-warning').length === ${n}`);
+  await warnings(3);
+  await selectText(0, 'friend');
+  const prior = await editorState();
+  await hoverWarning('.punctuation-warning',
+    "document.querySelector('.punctuation-tooltip')?.textContent.includes('Suggested replacement: ,') && document.querySelector('.punctuation-tooltip small')?.textContent === 'Insert one space after the punctuation.'");
+  await pointer('.punctuation-tooltip button');
+  await warnings(2);
+  const afterOne = {...prior, anchor: prior.anchor + 1, head: prior.head + 1, source: originalPunctuation.replace('，', ', ')};
+  assert.deepEqual(await editorState(), afterOne);
+  await button('Visual');
+  await until("Boolean(document.querySelector('.visual-pane .punctuation-warning'))");
+  await hoverWarning('.visual-pane .punctuation-warning',
+    "document.querySelector('.punctuation-tooltip')?.textContent.includes('Suggested replacement: !')");
+  await key(',', 'Comma', modKey, 188);
+  await until("Boolean(document.querySelector('.settings[open]'))");
+  await choose('App language', 'zh-CN');
+  await until("document.documentElement.lang === 'zh-CN'");
+  await button('关闭设置');
+  await hoverWarning('.visual-pane .punctuation-warning',
+    "document.querySelector('.punctuation-tooltip')?.textContent.includes('建议替换为 !') && document.querySelector('.punctuation-tooltip small')?.textContent === '在标点后插入一个空格。'");
+  await evaluate("document.querySelector('.problems-toggle').click()");
+  await until("document.querySelector('.problems-heading h2')?.textContent === '问题' && document.querySelector('.problem-message')?.textContent.includes('建议替换为')");
+  await evaluate("document.querySelector('.problems-toggle').click()");
+  await key(',', 'Comma', modKey, 188);
+  await until("Boolean(document.querySelector('.settings[open]'))");
+  await choose('软件语言', 'en');
+  await until("document.documentElement.lang === 'en'");
+  await button('Close settings');
+  await button('Fix All');
+  await warnings(0);
+  const afterAll = {...afterOne, source: 'Hi, friend! {~}Next{/~}{break}Again?{+SHARED}'};
+  assert.deepEqual(await editorState(), afterAll);
+  await key('z', 'KeyZ', modKey, 90);
+  await warnings(2);
+  assert.deepEqual(await editorState(), afterOne);
+  if (process.platform === 'win32') await key('y', 'KeyY', modKey, 89);
+  else await key('Z', 'KeyZ', modKey | 8, 90);
+  await warnings(0);
+  assert.deepEqual(await editorState(), afterAll);
+  await key('z', 'KeyZ', modKey, 90);
+  await key('z', 'KeyZ', modKey, 90);
+  await warnings(3);
+  assert.equal((await editorState()).source, originalPunctuation);
+  await key(',', 'Comma', modKey, 188);
+  await until("Boolean(document.querySelector('.settings[open]'))");
+  const togglePunctuation = () => evaluate(`[...document.querySelectorAll('.settings label')].find(label =>
+    label.textContent.includes('Warn about full-width punctuation')).querySelector('input').click()`);
+  await togglePunctuation();
+  await warnings(0);
+  await togglePunctuation();
+  await button('Close settings');
+  await warnings(3);
+  await choose('Dialogue language', 'French.txt');
+  await until("document.querySelector('.source-pane h2').textContent === 'French'");
+  await warnings(0);
+  await choose('Second language', 'English.txt');
+  await warnings(3);
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.source-pane')].map(pane => pane.querySelectorAll('.punctuation-warning').length)"), [0, 3]);
+  assert.equal((await editorState(0)).source, 'Salut，ami！');
+  const toggleProblems = () => evaluate("document.querySelector('.problems-toggle').click()");
+  const problemRows = n => until(`document.querySelectorAll('.problem-row').length === ${n}`);
+  assert.equal(await evaluate("document.querySelector('.problems-toggle').getAttribute('aria-expanded')"), 'false');
+  await toggleProblems();
+  await problemRows(3);
+  await evaluate("document.querySelector('.problems-resize').focus()");
+  await key('ArrowUp', 'ArrowUp', 0, 38);
+  await until("document.querySelector('.problems-resize').getAttribute('aria-valuenow') === '30'");
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+  const handle = await at('.problems-resize');
+  assert.equal(await evaluate(`Boolean(document.elementFromPoint(${handle.x}, ${handle.y})?.closest('.problems-resize'))`), true);
+  await call('Input.dispatchMouseEvent', {type: 'mouseMoved', ...handle});
+  await call('Input.dispatchMouseEvent', {type: 'mousePressed', ...handle, button: 'left', buttons: 1, clickCount: 1});
+  await call('Input.dispatchMouseEvent', {type: 'mouseMoved', x: handle.x, y: handle.y - 12, buttons: 1});
+  await call('Input.dispatchMouseEvent', {type: 'mouseMoved', x: handle.x, y: handle.y - 24, buttons: 1});
+  await call('Input.dispatchMouseEvent', {type: 'mouseReleased', x: handle.x, y: handle.y - 24, button: 'left', clickCount: 1});
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+  const panelHeight = await evaluate("document.querySelector('.problems-resize').getAttribute('aria-valuenow')");
+  assert.ok(Number(panelHeight) > 30, 'Dragging the Problems divider increases the panel height');
+  await choose('Filter by severity', 'error');
+  await problemRows(0);
+  await choose('Filter by severity', '');
+  await choose('Filter by problem language', 'French.txt');
+  await problemRows(0);
+  await choose('Filter by problem language', '');
+  await choose('Filter by diagnostic rule', 'full-width-punctuation');
+  await problemRows(3);
+  await evaluate("document.querySelector('.problem-location').click()");
+  await until("document.querySelectorAll('.visual-pane').length === 2 && document.querySelectorAll('.source-pane')[1].classList.contains('active-pane')");
+  assert.equal((await editorState(1)).selected, '，');
+  await evaluate("document.querySelector('.problem-row .button').click()");
+  await problemRows(2);
+  assert.equal((await editorState(1)).source, originalPunctuation.replace('，', ', '));
+  await key('z', 'KeyZ', modKey, 90);
+  await problemRows(3);
+  await choose('Scan scope', 'language');
+  await problemRows(4);
+  await choose('Scan scope', 'mod');
+  await problemRows(4);
+  await toggleProblems();
+  await until("!document.querySelector('#problems-panel')");
+  await toggleProblems();
+  await problemRows(4);
+  assert.equal(await evaluate("document.querySelector('.problems-filters select').value"), 'mod');
+  assert.equal(await evaluate("document.querySelector('.problems-resize').getAttribute('aria-valuenow')"), panelHeight);
+  if (process.env.CELESTE_PROBLEMS_SCREENSHOT) {
+    const screenshot = await call('Page.captureScreenshot', {format: 'png'});
+    await writeFile(process.env.CELESTE_PROBLEMS_SCREENSHOT, Buffer.from(screenshot.data, 'base64'));
+  }
+  await evaluate(`[...document.querySelectorAll('.problem-location')].find(row =>
+    row.textContent.includes('OTHER_PUNCTUATION')).click()`);
+  await until("document.querySelectorAll('.visual-pane').length === 2 && document.querySelector('.entry.selected').textContent.startsWith('OTHER_PUNCTUATION')");
+  assert.equal((await editorState()).selected, '，');
+  await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.problem-row')].find(row => row.textContent.includes('OTHER_PUNCTUATION'));
+    const view = document.querySelector('.source-pane.active-pane .cm-content').cmTile.root.view;
+    const from = view.state.doc.toString().indexOf('，');
+    view.focus();
+    view.dispatch({changes: {from, to: from + 1, insert: ';'}});
+    row.querySelector('.button').click();
+  })()`);
+  await problemRows(3);
+  assert.match((await editorState()).source, /Another;line/);
+  await key('z', 'KeyZ', modKey, 90);
+  await problemRows(4);
+  await evaluate(`Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
+    writeText: text => {window.__problemsReport = text; return Promise.reject(new Error('test clipboard fallback'));}
+  }})`);
+  await button('Copy Problems report');
+  await until("document.querySelector('.problems-note textarea') === document.activeElement");
+  assert.match(await evaluate('window.__problemsReport'), /OTHER_PUNCTUATION · Entry line 2/);
+  await evaluate("delete navigator.clipboard");
+  await choose('Scan scope', 'entry');
+  await toggleProblems();
+  await choose('Second language', '');
+  await choose('Dialogue language', 'English.txt');
+  await until("document.querySelector('.source-pane h2').textContent === 'English' && document.querySelectorAll('.source-pane').length === 1");
+  await button('Source');
+  await evaluate("document.querySelector('[data-entry-id=MOD_FIRST]').click()");
+  await until("document.querySelector('.cm-content').innerText.includes('Updated')");
   await selectText(0, 'Updated');
   await key('b','KeyB',modKey,66);
   await until("document.querySelector('.cm-content').innerText.includes('{!}Updated{/!}')");
@@ -1069,16 +1232,24 @@ try {
   await reopened.until("document.querySelector('.statusbar').textContent.includes('Saved French.txt') && document.querySelector('.statusbar').textContent.includes('changed on disk')");
   assert.equal(await readFile(sourceFile, 'utf8'), editedExternally);
   assert.equal(await readFile(frenchPath, 'utf8'), editedFrench.replace('中文', 'A中文'));
-  const realZip = process.env.CELESTE_REAL_MOD_ZIP;
-  if (realZip) {
+  const realZip = realResources && process.env.CELESTE_REAL_MOD_ZIP;
+  if (realResources && !realZip) console.log('SKIP real ZIP smoke (missing prerequisite): CELESTE_REAL_MOD_ZIP was not supplied');
+  if (realZip) await optionalCheck('real ZIP smoke', async () => {
+    const realContent = await gameContent(process.env.CELESTE_CONTENT_DIR);
+    await readable(realZip, 'CELESTE_REAL_MOD_ZIP');
     await stop();
     const realMod = join(root, 'Real mod validation');
     await mkdir(join(realMod, 'Dialog'), {recursive:true});
     for (const name of ['everest.yaml', 'Dialog/English.txt']) {
-      const unpack = await promisify(execFile)('unzip', ['-p', realZip, name], {encoding:'buffer', maxBuffer:8 * 1024 * 1024});
+      const unpack = await promisify(execFile)('unzip', ['-p', resolve(realZip), name], {encoding:'buffer', maxBuffer:8 * 1024 * 1024})
+        .catch(error => {
+          if (error.code === 'ENOENT' || error.code === 11) throw new MissingPrerequisite('unzip or ZIP member ' + name + ' is unavailable');
+          throw error;
+        });
       await writeFile(join(realMod, name), unpack.stdout);
     }
-    await writeFile(join(profile, 'editor-preferences.json'), JSON.stringify({recent:[{content:resolve(content),mod:realMod}],context:{}}));
+    await requireDialogueIds(await dialogueFile(realMod), ['SSC2025_corkr900_cs_pirateship', 'SSC2025_corkr900_chainboost_help']);
+    await writeFile(join(profile, 'editor-preferences.json'), JSON.stringify({recent:[{content:realContent,mod:realMod}],context:{}}));
     const real = await launch('');
     async function realEntry(id) {
       await real.evaluate(`(() => {const field=document.querySelector('input[type=search]');
@@ -1104,13 +1275,19 @@ try {
       return colored>1000;
     })()`));
     console.log('Real mod check passed: Secret Santa cutscene pages and overlapping effects, and the dependency ZIP’s birb portrait rendered on the canvas and in its property picker.');
-  }
-  const installedMods = process.env.CELESTE_REAL_MODS_DIR;
-  if (installedMods) {
+  });
+  const installedMods = realResources && process.env.CELESTE_REAL_MODS_DIR;
+  if (realResources && !installedMods) console.log('SKIP installed mod smoke (missing prerequisite): CELESTE_REAL_MODS_DIR was not supplied');
+  if (installedMods) await optionalCheck('installed mod smoke', async () => {
+    const realContent = await gameContent(process.env.CELESTE_CONTENT_DIR);
     await stop();
     const vivid = join(installedMods, 'vividabyss_II (3)');
     const stroll = join(installedMods, 'stroll_111');
-    const recent = [vivid, stroll].map(mod => ({content: resolve(content), mod}));
+    await Promise.all([
+      requireDialogueIds(await dialogueFile(vivid), ['poem_SS5_ABuffZucchini_StaticShift5_A']),
+      requireDialogueIds(await dialogueFile(stroll), ['QTPIWISH_CELIATALK_A']),
+    ]);
+    const recent = [vivid, stroll].map(mod => ({content: realContent, mod: resolve(mod)}));
     await writeFile(join(profile, 'editor-preferences.json'), JSON.stringify({recent, context: {}}));
     const real = await launch('');
     await real.evaluate(`(() => {
@@ -1158,7 +1335,7 @@ try {
     await real.evaluate(`document.querySelector('button[aria-label^="Edit CELIA"]').click()`);
     await real.until("document.querySelector('.widget-portrait img')?.naturalWidth === 96");
     console.log('Installed mod check passed: Vivid Abyss II’s heart emoji and Stroll’s Celia portrait and textbox rendered, and File → Open Recent switched projects.');
-  }
+  });
   {
     await stop();
     const orderMod = join(root, 'Explorer Mod');
@@ -1279,12 +1456,75 @@ try {
     await ordered.until(order('FIRST,SECOND,FRESH,SHARED'));
     console.log('Explorer, anchor, and reference picker passed in Electron.');
   }
+  {
+    await stop();
+    const glyphMod = await createMod(root, 'Diagnostics Mod', {
+      'English.txt': 'DIAGNOSTICS=Hi,friend ☃𐀀☂☂𠀀 :fixture: {custom 龍} {+REFERENCE}\r\n  # 龍\r\nREFERENCE=☂\r\n',
+      'French.txt': 'DIAGNOSTICS=Salut,ami ☂\n',
+    }, ['FixtureDependency']);
+    await addFixtureFont(join(content, '..', 'Mods', 'FixtureDependency'));
+    await addFixtureFont(glyphMod, {name: 'other-size', size: 32, text: '☂'});
+    await writeFile(join(profile, 'editor-preferences.json'), JSON.stringify({recent: [{content, mod: glyphMod}], context: {}}));
+    const glyph = await launch('DIAGNOSTICS');
+    const rows = `[...document.querySelectorAll('.problem-message')].map(row => row.textContent)`;
+    const selectFilter = (selector, value) => glyph.evaluate(`(() => {
+      const select = document.querySelector(${JSON.stringify(selector)});
+      select.value = ${JSON.stringify(value)};
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+    })()`);
+    await glyph.evaluate("document.querySelector('.problems-toggle').click()");
+    await glyph.until(`${rows}.length === 2 && ${rows}[0].includes('U+2602') && ${rows}[0].includes('3 occurrences') &&
+      ${rows}[1].includes('U+20000')`);
+    await glyph.evaluate(`Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText(text) {
+      window.copiedGlyphs = text; return Promise.reject(new Error('Exercise clipboard fallback'));
+    }}}); document.querySelector('.problems-heading button:nth-of-type(2)').click()`);
+    await glyph.until("document.querySelector('textarea[aria-label=\"Missing characters\"]')?.value === '☂𠀀'");
+    await glyph.evaluate("delete navigator.clipboard; window.dispatchEvent(new CustomEvent('editor-file-action',{detail:'settings'}))");
+    await glyph.until("Boolean(document.querySelector('.settings[open]'))");
+    const ascii = `[...document.querySelectorAll('.settings label')].find(label => label.textContent.includes('Warn about ASCII punctuation spacing')).querySelector('input')`;
+    assert.equal(await glyph.evaluate(ascii + '.checked'), false);
+    await glyph.evaluate(`${ascii}.click(); document.querySelector('button[aria-label="Close settings"]').click()`);
+    await glyph.until(`${rows}.some(row => row.includes('Missing space after'))`);
+    await glyph.evaluate("Array.from(document.querySelectorAll('.problem-row .button')).find(button => button.textContent === 'Fix spacing').click()");
+    await glyph.until("document.querySelector('.source-pane .cm-content').cmTile.root.view.state.doc.toString().startsWith('Hi, friend')");
+    await glyph.call('Input.dispatchKeyEvent', {type:'keyDown', key:'z', code:'KeyZ', modifiers:modKey, windowsVirtualKeyCode:90});
+    await glyph.call('Input.dispatchKeyEvent', {type:'keyUp', key:'z', code:'KeyZ', modifiers:modKey, windowsVirtualKeyCode:90});
+    await glyph.until("document.querySelector('.source-pane .cm-content').cmTile.root.view.state.doc.toString().startsWith('Hi,friend')");
+    await selectFilter('select[aria-label="Filter by diagnostic rule"]', 'missing-glyph');
+    await selectFilter('select[aria-label="Scan scope"]', 'mod');
+    await glyph.until(`${rows}.length === 4 && !document.querySelector('.problems-note[role=status]')`);
+    await glyph.evaluate("document.querySelector('[data-entry-id=REFERENCE]').click()");
+    await glyph.until("document.querySelector('.source-pane.active-pane .panel-heading code')?.textContent === 'REFERENCE='");
+    await glyph.evaluate(`(() => {
+      const view = document.querySelector('.source-pane .cm-content').cmTile.root.view;
+      view.focus();
+      view.dispatch({changes:{from:0,to:view.state.doc.length,insert:'Covered'}});
+    })()`);
+    await glyph.until(`${rows}.length === 3 && ${rows}.some(row => row.includes('U+2602') && row.includes('2 occurrences'))`);
+    await glyph.call('Input.dispatchKeyEvent', {type:'keyDown', key:'z', code:'KeyZ', modifiers:modKey, windowsVirtualKeyCode:90});
+    await glyph.call('Input.dispatchKeyEvent', {type:'keyUp', key:'z', code:'KeyZ', modifiers:modKey, windowsVirtualKeyCode:90});
+    await glyph.until(`${rows}.length === 4`);
+    await glyph.evaluate("document.querySelector('[data-entry-id=DIAGNOSTICS]').click()");
+    await addFixtureFont(glyphMod, {name: 'bad-page', text: '龍', page: false});
+    await glyph.evaluate("window.dispatchEvent(new CustomEvent('editor-file-action',{detail:'refresh'}))");
+    await glyph.until("document.querySelector('.problems-note[role=status]')?.textContent.includes('Bitmap font coverage unavailable')");
+    assert.equal(await glyph.evaluate(`${rows}.filter(message => message.includes('U+')).length`), 0);
+    await addFixtureFont(glyphMod, {name: 'bad-page', text: '龍'});
+    await glyph.evaluate("window.dispatchEvent(new CustomEvent('editor-file-action',{detail:'refresh'}))");
+    await glyph.until(`${rows}.filter(message => message.includes('U+')).length === 2 && !document.querySelector('.problems-note[role=status]')`);
+    await addFixtureFont(glyphMod, {name: 'bad-page', text: '龍☂'});
+    await glyph.evaluate("window.dispatchEvent(new CustomEvent('editor-file-action',{detail:'refresh'}))");
+    await glyph.until(`${rows}.filter(message => message.includes('U+')).length === 1 &&
+      ${rows}.some(message => message.includes('U+20000'))`);
+    console.log('ASCII spacing, layered bitmap coverage, glyph copying, wide scans and resource refresh passed in Electron.');
+  }
   assert.deepEqual(uncaught, []);
   console.log('Electron smoke passed on ' + process.platform + '/' + process.arch + ': mod opened, portrait and glyphs drawn, ' +
     'nested glyph navigated to source, CodeMirror edited, cursor playback started, ID changes retained, ' +
     'native pointer selection across attributes and pages, formatting and undo, visual line breaks, portrait picker, CJK composition, two-language save and reopen, ' +
-    'inline rename, reference updates across languages, rename undo/redo, light and dark themes, live theme geometry, JSON download and import, persisted appearance, unrelated bytes preserved, and external conflict rejected.');
+    'inline rename, reference updates across languages, rename undo/redo, Problems scopes, filters, resize, navigation, fixes, stale-result protection and report copying, ' +
+    'light and dark themes, live theme geometry, JSON download and import, persisted appearance, unrelated bytes preserved, and external conflict rejected.');
 } finally {
-  await stop();
-  await rm(root, {recursive: true, force: true});
+  try { await stop(); }
+  finally { await rm(root, {recursive: true, force: true, maxRetries: 3}); }
 }

@@ -7,47 +7,71 @@ import {join, resolve} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {setTimeout as wait} from 'node:timers/promises';
 
-const content = process.env.CELESTE_CONTENT_DIR;
-if (!content) throw new Error('Set CELESTE_CONTENT_DIR to the installed Content folder.');
+import {createContent} from './support/fixtures.mjs';
+import {processClosed, stopProcess} from './support/process.mjs';
+import {dialogueFile, gameContent, optionalCheck, realResources, requireDialogueIds} from './support/real-resources.mjs';
+
+const realMod = realResources && process.env.BENCH_MOD_DIR;
+const realContent = realMod && await optionalCheck('real-project benchmark', async () => {
+  const content = await gameContent(process.env.CELESTE_CONTENT_DIR);
+  await requireDialogueIds(await dialogueFile(realMod),
+    [process.env.BENCH_SHORT_ID, process.env.BENCH_LONG_ID || 'SSC2025_corkr900_cs_pirateship']);
+  return content;
+});
+if (realMod && !realContent) process.exit(0);
 const count = Number(process.env.BENCH_IDS || 2000);
-const stress = !process.env.BENCH_MOD_DIR && process.env.BENCH_STRESS === '1';
+const problems = process.env.BENCH_PROBLEMS;
+const warningFixture = problems === 'scan' || process.env.BENCH_WARNING_FIXTURE === '1';
+const stress = !realMod && process.env.BENCH_STRESS === '1';
 if (stress && count < 100) throw new Error('BENCH_STRESS requires at least 100 synthetic entries.');
 const folder = await mkdtemp(join(tmpdir(), 'celeste-performance-'));
-const mod = process.env.BENCH_MOD_DIR || join(folder, 'Synthetic');
+const mod = realMod || join(folder, 'Synthetic');
 const profile = join(folder, 'profile');
 const alternate = join(folder, 'Alternate');
-await mkdir(profile);
-if (!process.env.BENCH_MOD_DIR) {
-  await mkdir(join(mod, 'Dialog'), {recursive: true});
-  const source = Array.from({length: count}, (_, i) => 'ENTRY_' + i + '=' +
-    (i === 1 ? '[MADELINE left normal]{~}' + 'A longer line of dialogue and text.{n}'.repeat(35) + '{/~}' : 'Some short text.')).join('\r\n');
-  const references = stress ? '\r\nREFERENCE_PROBE={+REFERENCE_MIDDLE}\r\nREFERENCE_MIDDLE={+ENTRY_0}' : '';
-  await Promise.all(['English', 'French'].map(lang => writeFile(join(mod, 'Dialog', lang + '.txt'), source + references)));
-  if (stress) {
-    await mkdir(join(alternate, 'Dialog'), {recursive: true});
-    await writeFile(join(alternate, 'Dialog', 'English.txt'), 'ALTERNATE=The other project.');
-  }
-}
-const recent = (stress ? [mod, alternate] : [mod]).map(mod => ({content: resolve(content), mod: resolve(mod)}));
-await writeFile(join(profile, 'editor-preferences.json'), JSON.stringify({recent, context: {}}));
-const electron = createRequire(import.meta.url)('electron');
-const start = performance.now();
-const processHandle = spawn(electron, ['--remote-debugging-port=0', '--disable-backgrounding-occluded-windows',
-  '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--user-data-dir=' + profile, process.cwd()]);
-let log = '';
-processHandle.stderr.on('data', data => {log += data;});
-async function until(check) {
-  const deadline = performance.now() + 120000;
-  while (performance.now() < deadline) {
-    const result = await check();
-    if (result) return result;
-    await wait(15);
-  }
-  throw new Error('Benchmark timed out. ' + log.slice(-1200));
-}
+let processHandle;
+let closed;
 let socket;
 try {
-  const address = await until(() => log.match(/DevTools listening on ws:\/\/([^/]+)\//)?.[1]);
+  const content = realContent || await createContent(folder);
+  await mkdir(profile);
+  if (!realMod) {
+    await mkdir(join(mod, 'Dialog'), {recursive: true});
+    const source = Array.from({length: count}, (_, i) => 'ENTRY_' + i + '=' +
+      (i === 1 ? '[MADELINE left normal]{~}' + 'A longer line of dialogue and text.{n}'.repeat(35) + '{/~}' : 'Some short text.') +
+      (warningFixture ? ' Hello，friend！' : '')).join('\r\n');
+    const references = stress ? '\r\nREFERENCE_PROBE={+REFERENCE_MIDDLE}\r\nREFERENCE_MIDDLE={+ENTRY_0}' : '';
+    await Promise.all(['English', 'French'].map(lang => writeFile(join(mod, 'Dialog', lang + '.txt'), source + references)));
+    if (stress) {
+      await mkdir(join(alternate, 'Dialog'), {recursive: true});
+      await writeFile(join(alternate, 'Dialog', 'English.txt'), 'ALTERNATE=The other project.');
+    }
+  }
+  const recent = (stress ? [mod, alternate] : [mod]).map(mod => ({content: resolve(content), mod: resolve(mod)}));
+  await writeFile(join(profile, 'editor-preferences.json'), JSON.stringify({recent, context: {}}));
+  const electron = createRequire(import.meta.url)('electron');
+  const start = performance.now();
+  processHandle = spawn(electron, ['--remote-debugging-port=0', '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--user-data-dir=' + profile, process.cwd(),
+    ...(process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])]);
+  closed = processClosed(processHandle);
+  let launchError;
+  processHandle.on('error', error => {launchError = error;});
+  let log = '';
+  processHandle.stderr.on('data', data => {log += data;});
+  async function until(check) {
+    const deadline = performance.now() + 120000;
+    while (performance.now() < deadline) {
+      const result = await check();
+      if (result) return result;
+      await wait(15);
+    }
+    throw new Error('Benchmark timed out. ' + log.slice(-1200));
+  }
+  const address = await until(() => {
+    if (launchError) throw launchError;
+    if (processHandle.exitCode !== null) throw new Error('Electron exited before DevTools started: ' + log);
+    return log.match(/DevTools listening on ws:\/\/([^/]+)\//)?.[1];
+  });
   const target = await until(async () => (await fetch('http://' + address + '/json/list').then(response => response.json()))
     .find(item => item.type === 'page' && item.url.endsWith('/index.html')));
   socket = new WebSocket(target.webSocketDebuggerUrl);
@@ -86,13 +110,14 @@ try {
   await until(() => run("Boolean(document.querySelector('.entry.selected') && !document.querySelector('.preview canvas')?.hidden)"));
   const opening = performance.now() - start;
   const startup = await run('window.__benchProfile ?? []');
+  if (problems) await run("document.querySelector('.problems-toggle').click()");
   const inspect = async () => Object.fromEntries((await call('Performance.getMetrics')).metrics
     .filter(item => ['JSHeapUsedSize', 'JSHeapTotalSize', 'Nodes', 'TaskDuration', 'ScriptDuration', 'LayoutDuration'].includes(item.name))
     .map(item => [item.name, item.value]));
   const before = await inspect();
   const initial = await run("document.querySelector('.entry.selected').dataset.entryId");
-  const short = process.env.BENCH_SHORT_ID || initial;
-  const longer = process.env.BENCH_LONG_ID || (process.env.BENCH_MOD_DIR ? 'SSC2025_corkr900_cs_pirateship' : 'ENTRY_1');
+  const short = (realMod && process.env.BENCH_SHORT_ID) || initial;
+  const longer = (realMod && process.env.BENCH_LONG_ID) || (realMod ? 'SSC2025_corkr900_cs_pirateship' : 'ENTRY_1');
   async function field(selector, value) {
     await run(`(() => {
       const element = document.querySelector(${JSON.stringify(selector)});
@@ -137,6 +162,7 @@ try {
       await waitForPaint();
       caret.push(performance.now() - at);
     }
+    if (problems === 'scan' && stages.length === 0) await field('select[aria-label="Scan scope"]', 'mod');
     for (let i = 0; i < 10; i++) {
       const at = performance.now();
       await call('Input.insertText', {text: 'x'});
@@ -156,6 +182,10 @@ try {
     await wait(250);
   }
   await stage('Source', short, false);
+  if (problems === 'scan' && !realMod) {
+    await until(() => run(`document.querySelector('.problems-toggle').getAttribute('aria-label').includes('${count * 2} warnings')`));
+    assert.ok(await run("document.querySelectorAll('.problem-row').length < 50"));
+  }
   await stage('Source', short, true);
   await stage('Visual', longer, false);
   await stage('Visual', longer, true);
@@ -172,7 +202,7 @@ try {
     await wait(280);
   }
   let virtualChecks;
-  if (!process.env.BENCH_MOD_DIR) {
+  if (!realMod) {
     const last = 'ENTRY_' + (count - 1);
     await select(last);
     await filter('');
@@ -282,15 +312,28 @@ try {
     assert.ok(Math.max(...heap.slice(1)) - heap[1] < 8 * 1024 * 1024, 'retained JS heap grew after repeated project switches');
     stressChecks = {nestedReference: true, offscreenRename: true, offscreenReorder: true, projectSwitches: 12, edits: 960, heap};
   }
+  let problemsChecks;
+  if (problems === 'scan' && !realMod) {
+    await run("[...document.querySelectorAll('.problems-filters button')].find(button => button.textContent === 'Scan again').click()");
+    await until(() => run(`(() => {
+      const cancel = [...document.querySelectorAll('.problems-filters button')].find(button => button.textContent === 'Cancel scan');
+      if (!cancel) return false;
+      cancel.click();
+      return true;
+    })()`));
+    await wait(550);
+    assert.match(await run("document.querySelector('.problems-note[role=status]').textContent"), /Scan cancelled/);
+    problemsChecks = {findings: count * 2, virtualized: true, cancellation: true};
+  }
   if (process.env.BENCH_CPU_PROFILE) await writeFile(process.env.BENCH_CPU_PROFILE, JSON.stringify((await call('Profiler.stop')).profile));
   const after = await inspect();
   const heapBeforeCollection = await call('Runtime.getHeapUsage');
   await call('HeapProfiler.collectGarbage');
   const heapAfterCollection = await call('Runtime.getHeapUsage');
-  console.log(JSON.stringify({openingMs: +opening.toFixed(1), switchingMs: stats(switching.map(item => item.editorMs)), previewSwitchingMs: stats(switching.map(item => item.previewMs)), startup, stages, virtualChecks, stressChecks, before, after,
+  console.log(JSON.stringify({openingMs: +opening.toFixed(1), switchingMs: stats(switching.map(item => item.editorMs)), previewSwitchingMs: stats(switching.map(item => item.previewMs)), startup, stages, virtualChecks, stressChecks, problemsChecks, before, after,
     heapBeforeCollection, heapAfterCollection}, null, 2));
 } finally {
   socket?.close();
-  processHandle.kill('SIGKILL');
-  await rm(folder, {force:true, recursive:true});
+  try { await stopProcess(processHandle, closed); }
+  finally { await rm(folder, {force: true, recursive: true, maxRetries: 3}); }
 }

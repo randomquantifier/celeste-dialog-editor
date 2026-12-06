@@ -1,5 +1,6 @@
-import {DialogueDocument, entryPattern, sourceLines} from './document.ts';
+import {DialogueDocument} from './document.ts';
 import type {Entry, SourceSpan} from './document.ts';
+import {authoredDialogueLines, languageHeaders, portraitShorthand} from './dialogue-syntax.ts';
 
 export type Expansion = {kind: 'insert' | 'runtime'; name: string; source: SourceSpan};
 export type Origin = {source: SourceSpan; via: readonly Expansion[]; sourceLineBreak?: boolean};
@@ -48,14 +49,13 @@ function replaceMapped(value: MappedText, pattern: RegExp, replace: (match: RegE
   return output;
 }
 
-const languageHeaders = new Set(['language', 'font', 'split_regex', 'commas', 'periods', 'icon', 'order']);
 const direct: readonly Expansion[] = [];
 
 function mappedLine(sourceId: string, text: string, start: number): MappedText {
   const raw = {text, origins: Array.from({length: text.length}, (_, index) => ({
     source: {sourceId, from: start + index, to: start + index + 1}, via: direct,
   }))};
-  const portraits = text.includes('[') ? replaceMapped(raw, /\[([^\[\\]*(?:\\.[^\]\\]*)*)\]/g,
+  const portraits = text.includes('[') ? replaceMapped(raw, portraitShorthand,
     (match, origin) => repeated('{portrait ' + match[1] + '}', origin)) : raw;
   return text.includes('\\#') ? replaceMapped(portraits, /\\#/g, (_, origin) => repeated('#', origin)) : portraits;
 }
@@ -65,11 +65,8 @@ function readMappedEntry(document: DialogueDocument, entry: Entry): MappedText {
   const output = emptyText();
   let previous = emptyText();
   let previousIsCommandLine = false;
-  for (const raw of sourceLines(document.text.slice(from, to))) {
-    const text = raw.text.trim();
-    if (!text || (raw.from > 0 && text.startsWith('#'))) continue;
-    const start = from + raw.from + raw.text.length - raw.text.trimStart().length;
-    const line = mappedLine(document.sourceId, text, start);
+  for (const {text, from: offset, continuation} of authoredDialogueLines(document.text.slice(from, to))) {
+    const line = mappedLine(document.sourceId, text, from + offset);
     if (output.text && !/\{(?:n|break)\}$/.test(output.text) && !previousIsCommandLine) {
       const prior = previous.origins.at(-1)!.source;
       const next = line.origins[0].source;
@@ -78,7 +75,7 @@ function readMappedEntry(document: DialogueDocument, entry: Entry): MappedText {
     append(output, line);
     previous = line;
     // The game checks the whole header line, including ID=, for command-only lines.
-    previousIsCommandLine = raw.from > 0 && /^(?:\{[^}]*\}\s*)*$/.test(line.text);
+    previousIsCommandLine = continuation && /^(?:\{[^}]*\}\s*)*$/.test(line.text);
   }
   return output;
 }
@@ -189,7 +186,7 @@ function resolveSavedata(language: Language, font: Font, context: PreviewContext
   return {name: displayName, theosistername: sisterName};
 }
 
-function splitOffsets(source: string, pattern: RegExp) {
+export function splitOffsets(source: string, pattern: RegExp) {
   const tokens: {text: string; from: number; to: number}[] = [];
   function add(from: number, to: number) {
     if (to > from) tokens.push({text: source.slice(from, to), from, to});

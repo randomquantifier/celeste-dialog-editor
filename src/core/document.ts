@@ -47,6 +47,7 @@ function shiftEntry(entry: Entry, delta: number): Entry {
 export class DialogueDocument {
   readonly entries: readonly Entry[];
   private readonly byId: ReadonlyMap<string, number>;
+  readonly duplicateIndices: ReadonlyMap<string, readonly number[]>;
 
   readonly sourceId: string;
   readonly text: string;
@@ -55,14 +56,32 @@ export class DialogueDocument {
   private readonly original?: Uint8Array;
 
   private constructor(sourceId: string, text: string, encoding: Encoding, hasBom: boolean, original?: Uint8Array,
-    indexed?: {entries: readonly Entry[]; byId: ReadonlyMap<string, number>}) {
+    indexed?: {entries: readonly Entry[]; byId: ReadonlyMap<string, number>; duplicateIndices: DialogueDocument['duplicateIndices']}) {
     this.sourceId = sourceId;
     this.text = text;
     this.encoding = encoding;
     this.hasBom = hasBom;
     this.original = original;
     this.entries = indexed?.entries ?? scanEntries(sourceId, text);
-    this.byId = indexed?.byId ?? new Map(this.entries.map((entry, index) => [entry.id.toLowerCase(), index]));
+    if (indexed) {
+      this.byId = indexed.byId;
+      this.duplicateIndices = indexed.duplicateIndices;
+    } else {
+      const byId = new Map<string, number>();
+      const duplicates = new Map<string, number[]>();
+      this.entries.forEach((entry, index) => {
+        const key = entry.id.toLowerCase();
+        const previous = byId.get(key);
+        if (previous !== undefined) {
+          const group = duplicates.get(key);
+          if (group) group.push(index);
+          else duplicates.set(key, [previous, index]);
+        }
+        byId.set(key, index);
+      });
+      this.byId = byId;
+      this.duplicateIndices = duplicates;
+    }
   }
 
   static fromBytes(sourceId: string, bytes: Uint8Array) {
@@ -136,6 +155,7 @@ export class DialogueDocument {
           const after = this.entries.slice(index + 1);
           return new DialogueDocument(this.sourceId, result, this.encoding, this.hasBom, undefined, {
             byId: this.byId,
+            duplicateIndices: this.duplicateIndices,
             entries: [...this.entries.slice(0, index), local[0], ...(delta ? after.map(item => shiftEntry(item, delta)) : after)],
           });
         }

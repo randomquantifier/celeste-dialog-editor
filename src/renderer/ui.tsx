@@ -9,6 +9,7 @@ import type {Preferences, ProjectPaths} from '../shared.ts';
 import {defaultShortcuts, effectLabels, effects} from './format.ts';
 import type {Shortcuts} from './format.ts';
 import type {PreviewContext} from '../core/dialogue.ts';
+import type {DiagnosticSettings, TranslationSettings} from '../core/diagnostics.ts';
 import {VisualDiagnosticsSettings} from './visual-diagnostics.tsx';
 import type {ComponentProps} from 'react';
 
@@ -49,12 +50,39 @@ export function Separator({axis, value, onChange}: {axis: 'x' | 'y'; value: numb
     }} onPointerMove={move} onDoubleClick={() => onChange(axis === 'x' ? 0.42 : 0.48)} onKeyDown={key} />;
 }
 
-export function ProjectSettings({paths, preferences, context, busy, error, dependencyWarnings, discoveryLog, appearance, onAppearance, appearanceError, uiScale, onUiScale, scaleError, uiLocale, onLanguage, languageError, visualDiagnostics, onClose, onApply}: {
+export function ReadOnlyDefinition({file, id, line, text, close}: {file: string; id: string; line: number; text: string; close: () => void}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
+  return <dialog ref={dialog} className="settings definition-dialog" aria-labelledby="definition-title"
+    onCancel={event => {event.preventDefault(); close();}}>
+    <div className="dialog-title"><h2 id="definition-title">{t('Shadowed definition · {id}', {id})}</h2>
+      <button type="button" className="icon-button" aria-label={t('Close definition')} onClick={close}><Icon name="close" /></button>
+    </div>
+    <div className="settings-fields">
+      <span>{file} · {t('File line {line} · read-only', {line})}</span>
+      <textarea aria-label={t('Read-only dialogue source')} value={text} readOnly spellCheck={false} rows={10} />
+    </div>
+  </dialog>;
+}
+
+export function ProjectSettings({paths, preferences, context, busy, error, dependencyWarnings, discoveryLog, appearance, onAppearance, appearanceError, uiScale, onUiScale, scaleError, uiLocale, onLanguage, languageError, checkPunctuation, onCheckPunctuation, checkSpacing, onCheckSpacing, checkGlyphs, onCheckGlyphs, structural, onStructural, translationLanguages, translations, onTranslations, visualDiagnostics, onClose, onApply}: {
   paths?: ProjectPaths; preferences: Preferences; context: PreviewContext; busy: boolean; error: string;
   dependencyWarnings?: string[]; discoveryLog?: string[];
   appearance: Appearance; onAppearance: (value: Appearance) => void; appearanceError: string;
   uiScale: UiScale; onUiScale: (scale: UiScale) => void; scaleError: string;
   uiLocale: UiLanguage; onLanguage: (language: UiLanguage) => void; languageError: string;
+  checkPunctuation: boolean; onCheckPunctuation: (enabled: boolean) => void;
+  checkSpacing: boolean; onCheckSpacing: (enabled: boolean) => void;
+  checkGlyphs: boolean; onCheckGlyphs: (enabled: boolean) => void;
+  structural: Pick<DiagnosticSettings, 'commands' | 'duplicates'>;
+  onStructural: (rule: 'commands' | 'duplicates', enabled: boolean) => void;
+  translationLanguages: readonly string[];
+  translations: TranslationSettings;
+  onTranslations: (settings: TranslationSettings) => void;
   visualDiagnostics: ComponentProps<typeof VisualDiagnosticsSettings>;
   onClose: () => void; onApply: (paths: ProjectPaths, context: PreviewContext, shortcuts: Shortcuts) => Promise<void>;
 }) {
@@ -108,6 +136,37 @@ export function ProjectSettings({paths, preferences, context, busy, error, depen
           </select>
         </label>
         {languageError && <div className="error-box" role="alert">{t(languageError)}</div>}
+        <label><span><input type="checkbox" checked={checkPunctuation}
+          onChange={event => onCheckPunctuation(event.target.checked)} /> {t('Warn about full-width punctuation in English dialogue')}</span></label>
+        <label><span><input type="checkbox" checked={checkSpacing}
+          onChange={event => onCheckSpacing(event.target.checked)} /> {t('Warn about ASCII punctuation spacing in English dialogue')}</span></label>
+        <label><span><input type="checkbox" checked={checkGlyphs}
+          onChange={event => onCheckGlyphs(event.target.checked)} /> {t('Warn about missing bitmap font glyphs')}</span></label>
+        <label><span><input type="checkbox" checked={structural.commands}
+          onChange={event => onStructural('commands', event.target.checked)} /> {t('Validate known vanilla dialogue commands')}</span></label>
+        <label><span><input type="checkbox" checked={structural.duplicates}
+          onChange={event => onStructural('duplicates', event.target.checked)} /> {t('Check for duplicate dialogue IDs')}</span></label>
+        {paths && <fieldset>
+          <legend>{t('Missing translations')}</legend>
+          <label><span><input type="checkbox" checked={translations.enabled} disabled={translationLanguages.length < 2}
+            onChange={event => onTranslations({...translations, enabled: event.target.checked})} /> {t('Check authored translation entries')}</span></label>
+          {translations.enabled && <>
+            <label>{t('Reference language')}
+              <select value={translationLanguages.includes(translations.reference) ? translations.reference : ''}
+                onChange={event => onTranslations({...translations, reference: event.target.value,
+                  targets: translations.targets.filter(file => file !== event.target.value)})}>
+                <option value="">{t('Select a reference language')}</option>
+                {translationLanguages.map(file => <option key={file} value={file}>{file.replace(/\.txt$/i, '')}</option>)}
+              </select>
+            </label>
+            {translations.reference && <fieldset><legend>{t('Target languages')}</legend>
+              {translationLanguages.filter(file => file !== translations.reference).map(file => <label key={file}><span>
+                <input type="checkbox" checked={translations.targets.includes(file)} onChange={event => onTranslations({...translations,
+                  targets: event.target.checked ? [...translations.targets, file] : translations.targets.filter(target => target !== file)})} /> {file.replace(/\.txt$/i, '')}
+              </span></label>)}
+            </fieldset>}
+          </>}
+        </fieldset>}
         <AppearanceSettings appearance={appearance} onChange={onAppearance} saveError={appearanceError}
           uiScale={uiScale} onUiScale={onUiScale} scaleError={scaleError} />
         <fieldset><legend>{t("Folders")}</legend>
