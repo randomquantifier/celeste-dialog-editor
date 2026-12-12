@@ -87,6 +87,12 @@ export function AuthorToolbar({view, mode, setMode, choices, setChoices, shortcu
                 </span>}
               {t(effectLabels[effect])}
             </button>)}
+          {(['obfuscate', 'caseshift'] as const).map(effect =>
+            <button key={effect} type="button" className="button small" disabled={!view}
+              aria-pressed={Boolean(style?.[effect])} aria-label={t(effectLabels[effect])} title={hint(effect)}
+              onClick={() => {if (view) formatSelection(view, effect);}}>
+              {effect === 'obfuscate' ? 'A?' : 'Aa'}
+            </button>)}
           <button className="button small" disabled={!view} aria-pressed={Boolean(style?.color.length)} title={hint('color')} onClick={() => {
             if (!view) return;
             const original = style?.color.at(-1) ?? '';

@@ -111,3 +111,23 @@ test('formatting shortcuts can be changed or disabled while reserved save keys a
   assert.throws(() => validatedShortcuts({wave: 'Shift-w'}), /modifiers/);
   assert.throws(() => validatedShortcuts({wave: 'Mod-Alt-g'}), /distinct/);
 });
+
+test('size assignments restore the surrounding multiplier and keep vanilla edits vanilla', () => {
+  const body = '{^ 2}A𠀀B{/^}';
+  const middle = selectText(body, '𠀀', 'size', '0.5');
+  assert.equal(middle.text, '{^ 2}A{^ 0.5}𠀀{^ 2}B{/^}');
+  assert.equal(middle.text.slice(middle.anchor, middle.head), '𠀀');
+  assert.equal(edit('A', 0, 1, 'size', true).text, '{big}A{/big}');
+  assert.equal(selectText('{^ -1}A{/^}', 'A', 'size', false).text, 'A');
+});
+
+test('Femto attributes preserve the authored selection and restore overlapping values', () => {
+  const body = '{femto_obfuscated 0 full}A𠀀B{/femto_obfuscated}';
+  const middle = selectText(body, '𠀀', 'obfuscate', '25');
+  assert.equal(middle.text, '{femto_obfuscated 0 full}A{femto_obfuscated 25}𠀀{femto_obfuscated 0 full}B{/femto_obfuscated}');
+  const both = selectText(body, '𠀀', 'caseshift');
+  assert.equal(both.text.slice(both.anchor, both.head), '𠀀');
+  assert.equal(analyze(both.text).at(both.head).obfuscate, '0 full');
+  assert.equal(edit(both.text, both.anchor, both.head, 'caseshift').text, body);
+  assert.ok(!commands('{prismatic rainbow}')[0].format);
+});

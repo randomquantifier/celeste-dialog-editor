@@ -7,7 +7,7 @@ import type {TextRun} from './runs.ts';
 
 export type AttributeAction = (view: EditorView, run: TextRun, effect: Effect, value?: string | boolean) => void;
 export type AttributeColor = {view: EditorView; initial: string; previewText: string; apply(value: string): void};
-const chipWidths = {wave: 42, shake: 42, impact: 42, size: 35, color: 36, speed: 62};
+const chipWidths = {wave: 42, shake: 42, impact: 42, size: 70, color: 36, speed: 62, obfuscate: 94, caseshift: 39};
 
 export function editorOrigin(view: EditorView) {
   const rect = view.scrollDOM.getBoundingClientRect();
@@ -85,49 +85,60 @@ class AttributeMarker implements LayerMarker {
         swatch.className = 'attribute-color-button';
         swatch.style.setProperty('--attribute-color-value', initial);
         chip.append(swatch);
-      } else if (effect === 'speed') {
-        const ns = 'http://www.w3.org/2000/svg';
-        const icon = doc.createElementNS(ns, 'svg');
-        icon.setAttribute('class', 'speed-icon');
-        icon.setAttribute('viewBox', '0 0 24 24');
-        icon.setAttribute('fill', 'currentColor');
-        icon.setAttribute('aria-hidden', 'true');
-        const path = doc.createElementNS(ns, 'path');
-        path.setAttribute('d', speedIconPath);
-        icon.append(path);
-        chip.append(icon);
-        const value = String(run.attributes[effect]);
+      } else if (effect === 'speed' || effect === 'size' || effect === 'obfuscate') {
+        if (effect === 'speed') {
+          const ns = 'http://www.w3.org/2000/svg';
+          const icon = doc.createElementNS(ns, 'svg');
+          icon.setAttribute('class', 'speed-icon');
+          icon.setAttribute('viewBox', '0 0 24 24');
+          icon.setAttribute('fill', 'currentColor');
+          icon.setAttribute('aria-hidden', 'true');
+          const path = doc.createElementNS(ns, 'path');
+          path.setAttribute('d', speedIconPath);
+          icon.append(path);
+          chip.append(icon);
+        } else {
+          chip.append(effect === 'size' ? 'A×' : 'A?');
+        }
+        const parameter = String(run.attributes[effect]);
+        const [value, pool] = (effect === 'size' && run.attributes.size === true ? '1.5' : parameter).split(' ');
+        const numberLabel = effect === 'size' ? t('Size multiplier') : effect === 'obfuscate' ? t('Chance to allow the original (%)') : label;
         const input = chip.appendChild(doc.createElement('input'));
         input.type = 'number';
         input.defaultValue = value;
-        input.title = label;
-        input.setAttribute('aria-label', t('{effect} attribute value', {effect: label}));
+        input.title = numberLabel;
+        input.setAttribute('aria-label', t('{effect} attribute value', {effect: numberLabel}));
         input.step = 'any';
-        input.min = '0';
+        if (effect === 'speed') input.min = '0';
         const commit = () => {
           const number = input.valueAsNumber;
-          if (Number.isFinite(number) && number > 0 && String(number) !== value) change(effect, String(number));
-          else input.value = value;
+          if (Number.isFinite(number) && (effect !== 'speed' || number > 0) && String(number) !== value) {
+            change(effect, effect === 'size' && number === 1 ? false : String(number) + (pool ? ' full' : ''));
+          } else input.value = value;
         };
         input.addEventListener('blur', commit);
         input.addEventListener('keydown', event => {
           if (event.key === 'Enter') {event.preventDefault(); commit(); view.focus();}
           if (event.key === 'Escape') {input.value = value; view.focus();}
         });
+        if (effect === 'obfuscate') {
+          const full = button(t('Use the full glyph pool'), t('Full'), () => change(effect, value + (pool ? '' : ' full')));
+          full.setAttribute('aria-pressed', String(Boolean(pool)));
+          chip.append(full);
+        }
+      } else if (effect === 'caseshift') {
+        chip.append('Aa');
       } else {
         const icon = chip.appendChild(doc.createElement('span'));
-        if (effect === 'size') icon.textContent = 'A↑';
-        else {
-          icon.className = 'syntax-icon';
-          icon.setAttribute('aria-hidden', 'true');
-          for (const [part, text] of [['brace', '{'], ['symbol', switches[effect]], ['brace', '}']]) {
-            const glyph = icon.appendChild(doc.createElement('span'));
-            glyph.className = 'syntax-' + part;
-            glyph.textContent = text;
-          }
+        icon.className = 'syntax-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        for (const [part, text] of [['brace', '{'], ['symbol', switches[effect]], ['brace', '}']]) {
+          const glyph = icon.appendChild(doc.createElement('span'));
+          glyph.className = 'syntax-' + part;
+          glyph.textContent = text;
         }
       }
-      chip.append(button(t('Remove {effect}', {effect: label}), '×', () => change(effect, effect === 'color' || effect === 'speed' ? '' : false)));
+      chip.append(button(t('Remove {effect}', {effect: label}), '×', () => change(effect, effect === 'color' || effect === 'speed' || effect === 'obfuscate' ? '' : false)));
     }
     const available = effects.filter(effect => !run.attributes[effect]);
     if (available.length) {

@@ -195,9 +195,16 @@ export async function addFontCompatibilityFixture(content, mod) {
     write(mod, 'everest.yaml', '- Name: ReviewMod\n  Version: 1.0.0\n  Dependencies:\n' +
       '    - Name: FixtureDependency\n      Version: 1.0.0\n    - Name: FontDependency\n      Version: 1.0.0\n'),
     write(mod, 'Dialog/Font Check.txt', language('font-check', face, 'FONT_CHECK=ABCDEF')),
+    write(mod, 'Dialog/Effects Check.txt', language('effects-check', 'Fixture Effects',
+      'EFFECTS_CHECK={femto_caseshift}{femto_obfuscated 0}K{/femto_obfuscated}A{/femto_caseshift}')),
+    write(mod, 'Dialog/Type/effects.fnt', bitmapFont('Fixture Effects', ['effects.png'], [
+      {character: 'K', width: 7, advance: 30}, {character: 'T', width: 7, advance: 42, dx: 3},
+      {character: 'A', width: 10, advance: 24},
+    ])),
+    write(mod, 'Dialog/Type/effects.png', page),
     write(mod, 'Dialog/Unicode Check.txt', 'LANGUAGE=unicode-check,Unicode Check\nFONT=' + unicode + ',40.5\n' +
       'UNICODE_CHECK=A𠀀{big}𐀀{/big}𠮷{break}𠀀A\n'),
-    write(mod, 'Dialog/Unicode Inherited.txt', 'FONT=' + unicode + ',48.5\nUNICODE_INHERITED=A𠀀{big}𐀀{/big}\n'),
+    write(mod, 'Dialog/Unicode Inherited.txt', 'FONT=' + unicode + ',48.5\nUNICODE_INHERITED=A𠀀{^ 1.5}𐀀{/^}\n'),
     write(mod, 'Dialog/Type/unicode.png', page),
     write(mod, 'Dialog/Type/unicode32.fnt', bitmapFont(unicode, ['unicode.png'], [{character: 'A'}], 32, 33)),
     write(mod, 'Dialog/Type/unicode64.fnt', bitmapFont(unicode, ['unicode.png'], [

@@ -1,3 +1,5 @@
+import {SubstitutionBucket, replacementIssues} from './text-substitution.ts';
+import type {DisplayMetric, ReplacementIssue} from './text-substitution.ts';
 import {recordTiming} from './performance.ts';
 import {compile, fontAtSize, mergeFontLayers, portraitAt, readFont, selectFont} from './dialogue.ts';
 import type {Font, Glyph, Language, Metric, PlaybackPosition, Portrait, PreviewContext, Score} from './dialogue.ts';
@@ -13,7 +15,7 @@ export type PreviewAssetManifest = {
   fonts: string[];
   content: boolean;
 };
-export type CompiledDialogue = {score: Score; font: Font; faceFonts: Font[]; requestedSize: number};
+export type CompiledDialogue = {score: Score; font: Font; faceFonts: Font[]; requestedSize: number; replacementIssues: ReplacementIssue[]};
 
 export const assetPath = (path: string) => path.split('/').map(encodeURIComponent).join('/');
 
@@ -25,7 +27,7 @@ const glyphTileBudget = 32 * 1024 * 1024;
 type EmojiAsset = {path?: string; region?: Region; monochrome: boolean; loading?: Promise<void>; image?: Image};
 type GlyphBounds = {x: number; y: number; width: number; height: number; glyph: number; time: number};
 
-export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAssetReader) {
+export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAssetReader, drawRandom = Math.random) {
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Canvas 2D is unavailable');
   const ctx = context;
@@ -52,6 +54,15 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
   let lastUpdate = 0;
   let idleTime = 0;
   let revision = 0;
+  let caseTick: number | undefined;
+  let caseSelections = new WeakMap<Glyph, boolean>();
+  let emojiIndex: Promise<void> | undefined;
+  let substitutionBuckets = new WeakMap<Font, SubstitutionBucket>();
+  const replacementEmojis = new Map<string, {id: number; width: number; height: number}>();
+  const emojiWidths = new Map<number, string[]>();
+  const emojiIds = new Map<number, string>();
+  const preparedWidths = new Map<number, Promise<void>>();
+
   const visibleGlyphs: GlyphBounds[] = [];
 
   const glyphTiles = new Map<string, HTMLCanvasElement>();
@@ -107,6 +118,94 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
       drawRegion(image.getContext('2d')!, await loadData(region.file), region, 0, 0);
       emoji.image = image;
     }
+  }
+
+  // Everest fills every bitmap bucket with registered GUI emoji. Discover their
+  // equal-width candidates only for entries that actually need this pool.
+  async function indexReplacementEmojis() {
+    let id = 0xe000;
+    const entries = [...emojis.entries()];
+    for (let offset = 0; offset < entries.length; offset += 8) {
+      const batch = entries.slice(offset, offset + 8);
+      const sizes = await Promise.all(batch.map(async ([, asset]) => {
+        if (asset.image) return asset.image;
+        if (asset.region) return {width: asset.region.frameWidth, height: asset.region.frameHeight};
+        try {
+          const header = new DataView(await (await get(asset.path!)).slice(0, 24).arrayBuffer());
+          if (header.getUint32(0) === 0x89504e47 && header.getUint32(12) === 0x49484452) {
+            return {width: header.getUint32(16), height: header.getUint32(20)};
+          }
+        } catch { /* Unreadable emoji cannot join a replacement pool. */ }
+      }));
+      for (const [index, [name]] of batch.entries()) {
+        const size = sizes[index];
+        if (!size?.width || !size.height) continue;
+        while (id <= 0xf8ff && fonts.some(font => font.glyphs.has(id))) id++;
+        if (id > 0xf8ff) break;
+        const {width, height} = size;
+        replacementEmojis.set(name, {id, width, height});
+        emojiIds.set(id++, name);
+        const group = emojiWidths.get(width);
+        if (group) group.push(name);
+        else emojiWidths.set(width, [name]);
+      }
+    }
+    substitutionBuckets = new WeakMap();
+  }
+
+  async function prepareEmojiImages(names: string[]) {
+    for (let offset = 0; offset < names.length; offset += 8) {
+      await Promise.all(names.slice(offset, offset + 8).map(async name => {
+        const asset = emojis.get(name)!;
+        if (asset.image) return;
+        await (asset.loading ??= loadEmoji(asset).catch(() => {}));
+        if (!asset.image && replacementEmojis.delete(name)) {
+          assetDiagnostics.add('Cannot load emoji: ' + name);
+          substitutionBuckets = new WeakMap();
+        }
+      }));
+    }
+  }
+
+  async function prepareReplacementEmojis(score: Score, face: Font[]) {
+    await (emojiIndex ??= indexReplacementEmojis());
+    const widths = new Set<number>();
+    const caseEmojis = new Set<string>();
+    for (const page of score.pages) for (const glyph of page.glyphs) {
+      const effect = glyph.substitution;
+      if (effect?.kind === 'obfuscate' && !effect.full) {
+        if (glyph.emoji) widths.add(replacementEmojis.get(glyph.emoji)?.width ?? 0);
+        else for (const size of face) {
+          const metric = size.glyphs.get(glyph.metric.id);
+          if (metric) widths.add(metric.width);
+        }
+      } else if (effect?.kind === 'case') {
+        const name = glyph.emoji ?? emojiIds.get(glyph.metric.id & 0xffff);
+        if (name) caseEmojis.add(name);
+      }
+    }
+    for (const width of widths) {
+      let pending = preparedWidths.get(width);
+      if (!pending) preparedWidths.set(width, pending = prepareEmojiImages(emojiWidths.get(width) ?? []));
+      await pending;
+    }
+    await prepareEmojiImages([...caseEmojis]);
+  }
+
+  function substitutionBucket(font: Font) {
+    let bucket = substitutionBuckets.get(font);
+    if (bucket) return bucket;
+    const metrics = new Map<string, DisplayMetric>();
+    for (const [name, image] of replacementEmojis) {
+      const id = image.id;
+      const scale = Math.min(1, font.lineHeight / image.height);
+      const width = image.width * scale, height = image.height * scale;
+      metrics.set(name, {id, emoji: name, textureWidth: image.width, page: 0, x: 0, y: 0,
+        width, height, advance: width, dx: 0, dy: (font.lineHeight - height) / 2, kerning: new Map()});
+    }
+    bucket = new SubstitutionBucket(font, metrics);
+    substitutionBuckets.set(font, bucket);
+    return bucket;
   }
 
   function loadFontPage(file: string) {
@@ -372,7 +471,7 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     return image;
   }
 
-  function tile(glyph: Glyph, size: Font, font: Font) {
+  function tile(glyph: Pick<Glyph, 'emoji' | 'metric' | 'color'>, size: Font, font: Font) {
     if (glyph.emoji) {
       const emoji = emojis.get(glyph.emoji)!;
       if (!emoji.monochrome) return {image: emoji.image!, metric: glyph.metric, size: font.size};
@@ -435,7 +534,7 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     return String.fromCodePoint(...metrics.map(metric => metric.id));
   }
 
-  function render(now: number) {
+  function render(now: number, rawNow = now) {
     if (!compiled) return;
     const {score, font, faceFonts, requestedSize} = compiled;
     const page = score.pages[pageIndex];
@@ -453,6 +552,9 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     ctx.translate(56, 64);
     const pose = portraitAt(page, elapsed);
     const heldTime = !playing && elapsed >= page.end + 0.125 ? (now - idleTime) / 1000 : 0;
+    const rawTick = Math.floor(rawNow / 50);
+    const caseInterval = caseTick !== undefined && rawTick !== caseTick;
+    caseTick = rawTick;
     const effectTime = page.clockOrigin + elapsed + heldTime;
     const portrait = pose.portrait;
     const sprite = portrait && sprites.get(portrait.sprite);
@@ -496,8 +598,28 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
       const fade = Math.min(1, (elapsed - glyph.at) * 8);
       const effectScale = glyph.scale * textScale * (glyph.impact ? 2 - fade : 1);
       const size = fontAtSize(faceFonts, Math.fround(requestedSize * effectScale));
-      const texture = tile(glyph, size, font);
-      if (!texture || fade <= 0) continue;
+      if (fade <= 0 || effectScale === 0) continue;
+      let display: DisplayMetric | undefined;
+      let shift = 0;
+      if (glyph.substitution) {
+        const bucket = substitutionBucket(size);
+        if (glyph.substitution.kind === 'obfuscate') {
+          display = bucket.choose(glyph, drawRandom);
+        } else {
+          if (caseInterval) caseSelections.set(glyph, drawRandom() < 0.5);
+          const lower = caseSelections.get(glyph);
+          if (lower !== undefined) display = bucket.changeCase(glyph, lower);
+        }
+        if (display) shift = bucket.advanceDifference(glyph, display) / 2;
+        // The authored bitmap owns the target, even when the substitute is blank or wider.
+        const original = glyph.emoji ? undefined : size.glyphs.get(glyph.metric.id);
+        const metric = original ?? glyph.metric;
+        const factor = requestedSize / (original ? size.size : font.size) * effectScale;
+        addHit(glyph, index, left + glyph.x * textScale + metric.dx * factor,
+          top + glyph.y * textScale + metric.dy * factor, metric.width * factor, metric.height * factor);
+      }
+      const texture = display ? tile({metric: display, emoji: display.emoji, color: glyph.color}, size, size) : tile(glyph, size, font);
+      if (!texture) continue;
       const drawScale = requestedSize / texture.size * effectScale;
       const tick = Math.floor(effectTime * 20);
       const noise = tick * 1009 + glyph.index * 2;
@@ -505,14 +627,27 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
       const shakeY = glyph.shake ? (Math.floor(random(noise + 1) * 3) - 1) * 2 : 0;
       const wave = glyph.wave ? Math.sin(glyph.index * 0.25 + effectTime * 8) * 4 : 0;
       ctx.globalAlpha = fade;
-      const x = left + glyph.x * textScale + (texture.metric.dx + shakeX) * drawScale;
+      const x = left + (glyph.x - shift) * textScale + (texture.metric.dx + shakeX) * drawScale;
       const y = top + glyph.y * textScale + (texture.metric.dy + shakeY + wave - 8 * (1 - fade)) * drawScale;
       const width = texture.metric.width * drawScale;
       const height = texture.metric.height * drawScale;
-      ctx.drawImage(texture.image, x, y, width, height);
-      if (glyph.character.trim()) visibleGlyphs.push({x: x + 56, y: y + 64, width, height, glyph: index, time: glyph.at});
+      if (drawScale < 0) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.scale(-1, -1);
+        ctx.drawImage(texture.image, 0, 0, -width, -height);
+        ctx.restore();
+      } else {
+        ctx.drawImage(texture.image, x, y, width, height);
+      }
+      if (!glyph.substitution) addHit(glyph, index, x, y, width, height);
     }
     ctx.restore();
+  }
+
+  function addHit(glyph: Glyph, index: number, x: number, y: number, width: number, height: number) {
+    if (glyph.character.trim()) visibleGlyphs.push({x: Math.min(x, x + width) + 56, y: Math.min(y, y + height) + 64,
+      width: Math.abs(width), height: Math.abs(height), glyph: index, time: glyph.at});
   }
 
   async function loadAssets(manifest: PreviewAssetManifest, fontsOnly = false) {
@@ -615,7 +750,8 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
           && fontSources.every(source => source.file !== font.file || source.face === font.face && source.size === font.size)
           ? {virtualPath: 'Dialog/' + font.file, face: font.face, logicalSize: font.size, baseline, lineHeight: font.lineHeight}
           : undefined;
-        return {glyphs: font.glyphs, emoji: hasEmoji, target};
+        return {glyphs: font.glyphs, emoji: hasEmoji, target,
+          replacements: async (language: Language, id: string) => (await layoutDialogue(language, id, {})).replacementIssues};
       })();
       coverageChecks.set(font, check);
     }
@@ -647,7 +783,16 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     }
     for (const name of errors) score.diagnostics.add('Cannot load emoji: ' + name);
     for (const note of assetDiagnostics) score.diagnostics.add(note);
-    return {score, font, faceFonts, requestedSize: language.size};
+    let issues: ReplacementIssue[] = [];
+    if (score.pages.some(page => page.glyphs.some(g => g.substitution))) {
+      const needsEmoji = score.pages.some(page => page.glyphs.some(g => g.substitution &&
+        (g.emoji || (g.substitution.kind === 'obfuscate' && !g.substitution.full) ||
+          ((g.metric.id & 0xffff) >= 0xe000 && (g.metric.id & 0xffff) <= 0xf8ff))));
+      if (needsEmoji && emojis.size) await prepareReplacementEmojis(score, faceFonts);
+      issues = replacementIssues(score.pages, faceFonts, language.size, substitutionBucket);
+      for (const issue of issues) score.diagnostics.add('Replacement unavailable; showing authored glyph: ' + issue.character);
+    }
+    return {score, font, faceFonts, requestedSize: language.size, replacementIssues: issues};
   }
 
   const layouts = new WeakMap<Language, Map<string, Promise<CompiledDialogue>>>();
@@ -701,6 +846,8 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     const page = compiled?.score.pages[position.page];
     if (!page || !Number.isFinite(position.time)) throw new RangeError('Invalid playback position');
     visibleGlyphs.length = 0;
+    caseTick = undefined;
+    caseSelections = new WeakMap();
     pageIndex = position.page;
     elapsed = Math.max(0, Math.min(page.end + 0.125, position.time));
     lastUpdate = idleTime = now;
@@ -712,8 +859,8 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     playing = true;
   }
 
-  function pause(now = performance.now()) {
-    if (playing) render(now);
+  function pause(now = performance.now(), rawNow = now) {
+    if (playing) render(now, rawNow);
     playing = false;
   }
 
@@ -727,7 +874,7 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     if (!page) return false;
     if (playing) return true;
     if (elapsed < page.end + 0.125) return false;
-    if (page.glyphs.some(glyph => glyph.at < elapsed && (glyph.wave || glyph.shake))) return true;
+    if (page.glyphs.some(glyph => glyph.at < elapsed && (glyph.wave || glyph.shake || glyph.substitution && glyph.scale !== 0))) return true;
     const pose = portraitAt(page, elapsed);
     const portrait = pose.portrait;
     const sprite = portrait && sprites.get(portrait.sprite);

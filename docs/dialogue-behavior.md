@@ -17,16 +17,27 @@ The editor likewise shows the default textbox with no portrait or portrait-side 
 
 ## Supplementary Unicode in the preview
 
-The current bitmap preview looks up glyphs by UTF-16 code unit. A supplementary character therefore reaches lookup as two surrogate halves. Preview output and its missing-glyph notes can differ from a whole-code-point coverage check. Milestone 1 leaves this rendering behavior unchanged.
+Preview measures whole Unicode scalars. A supplementary character has one layout position and a two-unit UTF-16 source range for navigation and editing.
 
+## Bits & Bolts size
+
+`{^ X}` assigns the FancyText scale. Omitting X resets it to 1, and malformed numbers produce 0. `{/^}`, `{big}`, and `{/big}` assign 1, 1.5, and 1 respectively. Scale carries across lines and pages. Word widths, advances, and the tallest glyph on a line determine layout. Explicit spacing keeps its original width. Pages still break by line count. Impact can select a different bitmap bucket during reveal. [Bits & Bolts 1.5.1](https://codeberg.org/micycle/libbitsbolts/src/commit/be88c3af33d99c8a2f2c8e8482116358b080ec21/Code/src/lib/FancyTextExt.cs)
+
+Select **Large** or add it in the Visual attribute bar, then edit the multiplier on the run. The preview applies signed and zero multipliers. Visual Mode keeps the editable text legible. Numbers that exceed preview precision produce a warning and use scale 1.
+
+## Femto Helper substitutions
+
+`{femto_caseshift}` starts on the authored glyph. At a 50 ms raw animation boundary, each visible affected glyph independently chooses lower or upper case. `{femto_obfuscated X}` chooses a glyph of equal bitmap width on every draw. X controls the chance to **include** the original in that draw’s pool. At 0 it must change when possible. At 100 all candidates are eligible. Omitted or malformed X defaults to 50. The optional second argument `full` uses every glyph ID below U+E000 from the current bitmap bucket. The controls write portable decimal values. Game parsing and single-character casing can vary with the process culture. [Femto parsing and drawing](https://github.com/SunsetQuasar/FemtoHelper/blob/1a58c6df86d9278444c20743ba0c965cc5f6a516/Source/CustomFancyText/ObfuscatedFancyText.cs)
+
+Both effects persist across breaks. Each slash closer clears its own effect. Obfuscation takes precedence where both apply. The preview centers substitutes by half the advance difference and preserves authored wrapping and source spans. Femto narrows IDs to 16 bits for casing and measuring this shift. If the chosen case is missing or the glyph pool is empty, Preview draws the authored glyph. Problems reports the potential failure at its source. Static preview freezes animation. Visual Mode keeps the original characters editable and exposes **Case shift**, **Obfuscate**, its numeric value and **Full** in the attribute bar.
 
 ## Missing characters in Problems
 
-The Missing glyphs rule checks the selected bitmap face and size after applying the existing font layers. It reports whole Unicode code points, groups repeats in each entry, and copies the unique characters in the current Problems view. An unavailable bitmap font shows a coverage status instead of a list of presumed missing characters. For text reached through an insert, Problems can reveal the authored insertion point in the current entry. Bitmap preview rendering still uses the UTF-16 lookup described above.
+The Missing glyphs rule checks the selected bitmap face and size after applying the existing font layers. It reports whole Unicode code points, groups repeats in each entry, and copies the unique characters in the current Problems view. An unavailable bitmap font shows a coverage status instead of a list of presumed missing characters. For text reached through an insert, Problems can reveal the authored insertion point in the current entry.
 
 ## Command, duplicate ID, and translation checks
 
-Command validation is on by default. It checks authored commands with clear requirements, including line and page breaks, simple formatting tags, named anchors, spacing, and commands that need an argument. Triggers, the allowlisted Bits & Bolts and Femto Helper commands, and other unsupported commands are excluded. Problems selects the original command in the editor. The preview retains its existing command handling.
+Command validation is on by default. It checks authored commands with clear requirements, including line and page breaks, simple formatting tags, named anchors, spacing, and commands that need an argument. The new size and obfuscation number warnings select the authored command. Triggers and unsupported Helper commands retain their existing handling.
 
 Duplicate ID detection is on by default. It compares case-insensitive IDs within each active mod language file. The parser keeps every definition, and the last definition remains active. Use **Go to definition** to inspect an earlier definition’s original source and file line in a read-only dialog, or to open the active definition in the editor.
 

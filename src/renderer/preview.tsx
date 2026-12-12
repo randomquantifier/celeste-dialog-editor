@@ -90,7 +90,7 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
     let last: number | undefined;
     function frame(now: number) {
       if (last !== undefined) clock.current += Math.min(now - last, 100) * speedRef.current;
-      active!.render(clock.current);
+      active!.render(clock.current, now);
       const next = active!.state();
       if (playback.playing !== next.playing) setPlayback(next);
       last = now;
@@ -133,7 +133,7 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
           active.seek({page, time: full ? next.pages[page].end + 0.125 : before.time}, clock.current);
           if (sameEntry && !full && before.playing) active.play(clock.current);
           for (const note of comparison) next.diagnostics.add(note);
-          active.render(clock.current);
+          active.render(clock.current, performance.now());
           setPlayback(active.state());
           setCurrent({engine: active, session, id, snapshot, context, score: next, language: filename});
           onLayout({session, snapshot, id, score: next, context});
@@ -161,10 +161,10 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
 
   function move(position: PlaybackPosition, play: boolean) {
     if (!active) return;
-    active.pause(clock.current);
+    active.pause(clock.current, performance.now());
     active.seek(position, clock.current);
     if (play) active.play(clock.current);
-    active.render(clock.current);
+    active.render(clock.current, performance.now());
     setPlayback(active.state());
   }
 
@@ -182,7 +182,7 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
   function toggle() {
     if (!active || !score) return;
     const state = active.state();
-    if (state.playing) active.pause(clock.current);
+    if (state.playing) active.pause(clock.current, performance.now());
     else if (showStatic || state.finished) start({page: state.page, time: 0});
     else active.play(clock.current);
     setPlayback(active.state());

@@ -437,6 +437,17 @@ const zh: Readonly<Record<string, string>> = {
   'Upside down': '倒置',
   Pop: '弹出效果',
   'Close picker': '关闭选择器',
+  'Case shift': '大小写变换',
+  'Obfuscate': '字符混淆',
+  'Use the full glyph pool': '使用完整候选字形集',
+  'Full': '全部',
+  'Chance to allow the original (%)': '允许原字形参与抽选的概率（%）',
+  'Invalid obfuscation value. Preview uses 50.': '混淆参数无效。预览使用 50。',
+  'Case glyph unavailable for “{character}”. Showing the authored glyph.': '“{character}”缺少大小写变体，预览显示原字形。',
+  'Obfuscation pool can be empty for “{character}”. Showing the authored glyph when empty.': '“{character}”的候选字形集可能为空，此时预览显示原字形。',
+  'Size multiplier': '字号倍率',
+  'Invalid text scale. Preview uses 0.': '字号倍率无效。预览使用 0。',
+  'Text scale exceeds preview precision. Preview uses 1.': '字号倍率超出预览精度。预览使用 1。',
   'Speed multiplier': '速度倍率',
   Seconds: '秒数',
   'Dialogue ID': '对话 ID',
@@ -614,6 +625,9 @@ export function translate(language: UiLanguage, message: string, values: Message
 
 // Technical details remain intact while the editor localizes known diagnostic headings.
 const diagnosticPrefixes = [
+  ['Invalid text scale (using 0): ', '字号倍率无效（使用 0）：'], ['Unsafe text scale (using 1): ', '字号倍率超出精度（使用 1）：'],
+  ['Replacement unavailable; showing authored glyph: ', '替换字形不可用，显示原字形：'],
+  ['Invalid obfuscation value (using 50): ', '混淆参数无效（使用 50）：'],
   ['Missing glyph U+', '缺少字形 U+'], ['Unresolved or recursive insert: ', '无法解析或循环引用：'],
   ['Unknown portrait: ', '未知立绘：'], ['Unknown expression: ', '未知表情：'],
   ['Cannot load emoji: ', '无法加载表情图标：'],

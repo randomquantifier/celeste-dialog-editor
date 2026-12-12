@@ -1,9 +1,10 @@
-import {authoredDialogueLines, isDialogueMetadata, portraitShorthand} from './dialogue-syntax.ts';
+import {authoredDialogueLines, isDialogueMetadata, portraitShorthand, obfuscation, textScale} from './dialogue-syntax.ts';
 import type {DialogueDocument, Entry} from './document.ts';
 import type {CommandWarning, DuplicateFinding, TranslationFinding} from './diagnostics.ts';
 
 const noArguments = new Set(['n', 'break', '~', '/~', '*', '/*', '!', '/!', 'big', '/big', '/>>', 'left', 'right']);
-const ignoredCommands = new Set(['trigger', 'silent_trigger', '^', '/^', 'femto_obfuscated', 'femto_caseshift']);
+const recognized = new Set([...noArguments, 'anchor', 's', 'savedata', '+', '^', '/^',
+  'femto_obfuscated', '/femto_obfuscated', 'femto_caseshift', '/femto_caseshift']);
 
 export function commandWarnings(id: string, body: string): CommandWarning[] {
   if (!body.includes('{') || isDialogueMetadata(id)) return [];
@@ -15,8 +16,10 @@ export function commandWarnings(id: string, body: string): CommandWarning[] {
   function validate(to: number, unclosed = false) {
     if (nested) return;
     const [name, ...args] = command.trim().split(/\s+/);
-    if (ignoredCommands.has(name) || !(noArguments.has(name) || ['anchor', 's', 'savedata', '+'].includes(name))) return;
+    if (!recognized.has(name)) return;
     const issue = unclosed ? 'unclosed'
+      : name === 'femto_obfuscated' && obfuscation(args).invalid ? 'obfuscation-number'
+      : name === '^' ? textScale(args[0]).issue
       : noArguments.has(name) && args.length ? 'unexpected-arguments'
       : name === 'anchor' && (!args[0] || !/^(?:top|middle|bottom|[+-]?\d+)$/i.test(args[0])) ? 'anchor'
       : name === 's' && args[0] && !/^[+-]?\d+$/.test(args[0]) ? 'space'

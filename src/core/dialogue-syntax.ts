@@ -21,3 +21,43 @@ export function* authoredDialogueLines(body: string) {
     yield {text, continuation, from: line.from + line.text.length - line.text.trimStart().length};
   }
 }
+
+const decimalFloat = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+
+// Bits & Bolts uses invariant Single.TryParse and assigns the out parameter even on failure.
+export function textScale(argument?: string, extent = 1688): {value: number; issue?: 'scale-number' | 'scale-range'} {
+  if (argument === undefined) return {value: 1};
+  const special = /^[+-]?(?:infinity|nan)$/i.test(argument);
+  if (!special && !decimalFloat.test(argument)) return {value: 0, issue: 'scale-number'};
+  const value = Math.fround(Number(argument));
+  if (!Number.isSafeInteger(Math.trunc(value * extent))) return {value: 1, issue: 'scale-range'};
+  return {value};
+}
+
+const numberParts = new Intl.NumberFormat().formatToParts(12345.6);
+const decimalSeparator = numberParts.find(part => part.type === 'decimal')?.value ?? '.';
+const groupSeparator = numberParts.find(part => part.type === 'group')?.value ?? ',';
+
+// Accept portable decimals from the controls. For other input, Femto uses
+// Single.TryParse's process-culture separators and permits grouped integers.
+export function obfuscation(args: string[]) {
+  const argument = args[0];
+  let percent = 50;
+  let invalid = false;
+  if (argument !== undefined) {
+    let token = argument;
+    if (!decimalFloat.test(token) && !/^[+-]?(?:nan|infinity)$/i.test(token)) {
+      const parts = token.split(decimalSeparator);
+      if (parts.length <= 2 && /^[+-]?\d/.test(parts[0])) {
+        const integer = parts[0].split(/(?=[eE])/);
+        integer[0] = integer[0].replaceAll(groupSeparator, '');
+        token = [integer.join(''), ...parts.slice(1)].join('.');
+      }
+    }
+    if (decimalFloat.test(token)) percent = Math.fround(Number(token));
+    else if (/^[+-]?nan$/i.test(token)) percent = NaN;
+    else if (/^[+-]?infinity$/i.test(token)) percent = token.startsWith('-') ? -Infinity : Infinity;
+    else invalid = true;
+  }
+  return {percent, invalid, full: args[1]?.toLowerCase() === 'full'};
+}

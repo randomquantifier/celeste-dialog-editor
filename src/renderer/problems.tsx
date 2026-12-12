@@ -24,6 +24,9 @@ const commandMessages: Record<CommandWarning['issue'], string> = {
   unclosed: 'Unclosed command “{command}”.',
   'unexpected-arguments': '“{command}” does not take arguments.',
   anchor: '“{command}” expects Top, Middle, or Bottom.',
+  'obfuscation-number': 'Invalid obfuscation value. Preview uses 50.',
+  'scale-number': 'Invalid text scale. Preview uses 0.',
+  'scale-range': 'Text scale exceeds preview precision. Preview uses 1.',
   space: '“{command}” expects an integer spacing value.',
   'missing-argument': '“{command}” requires an argument.',
 };
@@ -253,7 +256,10 @@ function findingMessage(row: Finding) {
     case 'full-width-punctuation': return punctuationMessage(row);
     case 'ascii-punctuation-spacing': return t(row.kind === 'before'
       ? 'Unnecessary space before “{character}”.' : 'Missing space after “{character}”.', {character: row.character});
-    case 'missing-glyph': return t(row.occurrences.length === 1
+    case 'missing-glyph':
+      if (row.replacement) return t(row.replacement === 'case' ? 'Case glyph unavailable for “{character}”. Showing the authored glyph.'
+        : 'Obfuscation pool can be empty for “{character}”. Showing the authored glyph when empty.', {character: row.character});
+      return t(row.occurrences.length === 1
       ? 'Missing glyph “{character}” ({code})' : 'Missing glyph “{character}” ({code}) · {count} occurrences', {
       character: row.character, code: 'U+' + row.character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0'),
       count: row.occurrences.length,
@@ -278,7 +284,7 @@ function ProblemRows({findings, busy, navigate, scanning}: {
         const text = findingMessage(row);
         const address = `${fileLabel(row.language)} · ${row.id} · ${location(row)}`;
         return <div className="problem-row" key={JSON.stringify([row.language, row.id, row.rule,
-          'from' in row ? row.from : undefined, 'character' in row ? row.character : undefined])}>
+          'from' in row ? row.from : undefined, 'character' in row ? row.character : undefined, 'replacement' in row ? row.replacement : undefined])}>
           <button type="button" className="problem-location" title={address + ' · ' + text} disabled={busy}
             onClick={() => navigate(row, false)}>
             <span className={'problem-severity ' + row.severity}>{t(severityNames[row.severity])}</span>

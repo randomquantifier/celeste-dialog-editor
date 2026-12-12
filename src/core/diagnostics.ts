@@ -16,11 +16,12 @@ export type MissingGlyphWarning = {
   from: number;
   to: number;
   fix?: never;
+  replacement?: 'case' | 'pool';
   occurrences: readonly {from: number; to: number; source: SourceSpan}[];
 };
 export type CommandWarning = {
   rule: 'command-validation'; severity: 'warning'; from: number; to: number;
-  command: string; issue: 'unclosed' | 'unexpected-arguments' | 'anchor' | 'space' | 'missing-argument'; fix?: never;
+  command: string; issue: 'unclosed' | 'unexpected-arguments' | 'anchor' | 'space' | 'scale-number' | 'scale-range' | 'obfuscation-number' | 'missing-argument'; fix?: never;
 };
 export type Warning = PunctuationWarning | SpacingWarning | MissingGlyphWarning | CommandWarning;
 
@@ -80,6 +81,6 @@ export function diagnosticCounts(findings: readonly {severity: Severity}[]) {
 }
 
 export function missingCharacterList(findings: readonly Finding[]) {
-  return [...new Set(findings.flatMap(finding => finding.rule === 'missing-glyph' ? [finding.character] : []))]
+  return [...new Set(findings.flatMap(finding => finding.rule === 'missing-glyph' && !finding.replacement ? [finding.character] : []))]
     .sort((left, right) => left.codePointAt(0)! - right.codePointAt(0)!).join('');
 }

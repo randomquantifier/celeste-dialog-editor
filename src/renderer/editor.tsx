@@ -161,9 +161,10 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
     edit: (edit, anchor, view) => latest.current.onVisualEdit(edit, anchor, view),
     attribute: (view, run, effect, value) => {
       const selection = view.state.selection.main;
-      const range = value === undefined && !selection.empty ? selection : run;
-      formatRange(view, range.from, range.to, effect, value ??
-        (effect === 'color' || effect === 'speed' ? latest.current.choices[effect] : true));
+      const useSelection = !selection.empty && (value === undefined || effect === 'size' || effect === 'obfuscate' || effect === 'caseshift');
+      const selectedValue = effect === 'color' || effect === 'speed' ? latest.current.choices[effect] : undefined;
+      formatRange(view, useSelection ? selection.anchor : run.from, useSelection ? selection.head : run.to,
+        effect, value ?? selectedValue);
     },
   });
   const initial = useRef({mode, shortcuts, lint});

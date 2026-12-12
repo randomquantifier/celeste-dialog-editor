@@ -139,6 +139,8 @@ await withTestDirectory('celeste-tauri-functional-', async directory => {
       await addFontCompatibilityFixture(content, mod);
       await writeFile(prefs, JSON.stringify({recent: [{content, mod}], context: {}, uiLanguage: 'en'}));
       await run(root, 'fonts');
+      assert.match(await readFile(join(mod, 'Dialog/Unicode Inherited.txt'), 'utf8'), /\{\^ 2\}𐀀\{\/\^\}/);
+      assert.match(await readFile(join(mod, 'Dialog/Effects Check.txt'), 'utf8'), /\{femto_obfuscated 0 full\}K/);
       if (process.env.CELESTE_FONT_LAB_RESULTS) {
         const results = resolve(process.env.CELESTE_FONT_LAB_RESULTS);
         const available = await optionalCheck('font lab WKWebView', async () => {

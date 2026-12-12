@@ -1,8 +1,9 @@
+import {obfuscation, textScale} from '../core/dialogue-syntax.ts';
 import type {Text} from '@codemirror/state';
-export const effects = ['wave', 'shake', 'impact', 'size', 'color', 'speed'] as const;
+export const effects = ['wave', 'shake', 'impact', 'size', 'color', 'speed', 'obfuscate', 'caseshift'] as const;
 export type Effect = typeof effects[number];
 export type Shortcuts = Partial<Record<Effect, string>>;
-export const effectLabels: Record<Effect, string> = {wave: 'Wave', shake: 'Shake', impact: 'Impact', size: 'Large', color: 'Color', speed: 'Text speed'};
+export const effectLabels: Record<Effect, string> = {wave: 'Wave', shake: 'Shake', impact: 'Impact', size: 'Large', color: 'Color', speed: 'Text speed', obfuscate: 'Obfuscate', caseshift: 'Case shift'};
 const oldDefaults: Shortcuts = {wave: 'Mod-Alt-w', shake: 'Mod-Alt-j', impact: 'Mod-Alt-i', color: 'Mod-Alt-c'};
 export function migrateShortcuts(input: Shortcuts = {}) {
   const next = {...input};
@@ -13,7 +14,7 @@ export function migrateShortcuts(input: Shortcuts = {}) {
 }
 
 export const defaultShortcuts: Record<Effect, string> = {
-  wave: 'Mod-i', shake: 'Mod-Alt-g', impact: 'Mod-b', size: 'Mod-Alt-b', color: 'Mod-Alt-l', speed: 'Mod-Alt-t',
+  wave: 'Mod-i', shake: 'Mod-Alt-g', impact: 'Mod-b', size: 'Mod-Alt-b', color: 'Mod-Alt-l', speed: 'Mod-Alt-t', obfuscate: '', caseshift: '',
 };
 
 export function validatedShortcuts(values: Shortcuts = {}, loading = false): Shortcuts {
@@ -59,13 +60,13 @@ export function validatedShortcuts(values: Shortcuts = {}, loading = false): Sho
 }
 
 type Value = boolean | string;
-export type Style = {wave: boolean; shake: boolean; impact: boolean; size: boolean; color: string[]; speed: string};
+export type Style = {wave: boolean; shake: boolean; impact: boolean; size: boolean | string; color: string[]; speed: string; obfuscate: string; caseshift: boolean};
 type FormatTag = {effect: Effect; value: Value};
 export type Command = {from: number; to: number; raw: string; format?: FormatTag; widget?: string; comment?: boolean};
-export const switches = {wave: '~', shake: '*', impact: '!', size: 'big'} as const;
+export const switches = {wave: '~', shake: '*', impact: '!', size: 'big', caseshift: 'femto_caseshift'} as const;
 const aliases: Record<string, string> = {red: 'ff0000', green: '008000', blue: '0000ff'};
 const numberSyntax = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
-const baseline: Style = {wave: false, shake: false, impact: false, size: false, color: [], speed: ''};
+const baseline: Style = {wave: false, shake: false, impact: false, size: false, color: [], speed: '', obfuscate: '', caseshift: false};
 
 export function commands(source: string): Command[] {
   return [...source.matchAll(/(?<=\n)[\t ]*#.*$|\[([^\[\\\]\n]*(?:\\.[^\]\\\n]*)*)\]|\{([^{}\n]*)\}/gm)].map(match => {
@@ -76,6 +77,14 @@ export function commands(source: string): Command[] {
     const [name, ...args] = match[2].trim().split(/\s+/);
     for (const [effect, symbol] of Object.entries(switches)) {
       if (name === symbol || name === '/' + symbol) return {...token, format: {effect: effect as Effect, value: name === symbol}};
+    }
+    if (name === 'femto_obfuscated' || name === '/femto_obfuscated') {
+      const {percent, full} = obfuscation(args);
+      return {...token, format: {effect: 'obfuscate', value: name[0] === '/' ? '' : percent + (full ? ' full' : '')}};
+    }
+    if (name === '^' || name === '/^') {
+      const scale = name === '^' ? textScale(args[0]).value : 1;
+      return {...token, format: {effect: 'size', value: scale === 1 ? false : scale === 0 ? '0' : String(Number(args[0]))}};
     }
     if (name.startsWith('#')) {
       const value = name.slice(1) || args[0] || '';
@@ -100,7 +109,8 @@ export function commands(source: string): Command[] {
 function apply(style: Style, format: FormatTag): Style {
   const {effect, value} = format;
   if (effect === 'color') return {...style, color: value ? [...style.color, String(value)] : style.color.slice(0, -1)};
-  if (effect === 'speed') return {...style, speed: String(value)};
+  if (effect === 'size') return {...style, size: value};
+  if (effect === 'speed' || effect === 'obfuscate') return {...style, [effect]: String(value)};
   return {...style, [effect]: value === true};
 }
 
@@ -143,6 +153,9 @@ function transition(effect: Effect, start: Style, end: Style): string {
     return '{#}'.repeat(start.color.length - common) + end.color.slice(common).map(value => '{# ' + value.slice(1) + '}').join('');
   }
   if (start[effect] === end[effect]) return '';
+  if (effect === 'size' && typeof end.size === 'string') return '{^ ' + end.size + '}';
+  if (effect === 'size' && !end.size && typeof start.size === 'string') return '{/^}';
+  if (effect === 'obfuscate') return end.obfuscate ? '{femto_obfuscated ' + end.obfuscate + '}' : '{/femto_obfuscated}';
   if (effect === 'speed') return end.speed ? '{>> ' + end.speed + '}' : '{>>}';
   return '{' + (end[effect] ? '' : '/') + switches[effect] + '}';
 }
@@ -173,10 +186,12 @@ export function planFormat(source: string, anchor: number, head: number, effect:
     source.slice(Math.max(from, range.from), Math.min(to, range.to)).trim());
   if (!empty && !samples.length) return;
   const states = samples.length ? samples.map(range => range.style) : [analysis.at(from)];
-  const defaultValue = effect === 'color' ? '#f94a4a' : effect === 'speed' ? '2' : true;
+  const defaultValue = effect === 'color' ? '#f94a4a' : effect === 'speed' ? '2' : effect === 'obfuscate' ? '50' : true;
   const enabled = requested ?? defaultValue;
   const disabled = typeof defaultValue === 'boolean' ? false : '';
-  const value = requested === disabled || (toggle && states.every(style => valueAt(style, effect) === enabled)) ? disabled : enabled;
+  const active = states.every(style => effect === 'obfuscate' && requested === undefined
+    ? Boolean(style.obfuscate) : valueAt(style, effect) === enabled);
+  const value = requested === disabled || (toggle && active) ? disabled : enabled;
   // Absorb touching tags of the same effect so applying and clearing a whole span leaves clean source.
   const left = analysis.tokens.find(token => token.to === from && token.format?.effect === effect);
   const right = analysis.tokens.find(token => token.from === to && token.format?.effect === effect);

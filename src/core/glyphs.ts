@@ -1,3 +1,4 @@
+import type {ReplacementIssue} from './text-substitution.ts';
 import {splitOffsets} from './dialogue.ts';
 import {reportsMissingGlyph} from './dialogue-syntax.ts';
 import type {Language} from './dialogue.ts';
@@ -7,6 +8,7 @@ export type GlyphCoverage = {
   glyphs: {has(codePoint: number): boolean};
   emoji: (name: string) => boolean;
   target?: BitmapFontTarget;
+  replacements?: (language: Language, id: string) => Promise<ReplacementIssue[]>;
 };
 export type BitmapFontTarget = {virtualPath: string; face: string; logicalSize: number; baseline: number; lineHeight: number};
 export type FontCoverageLookup = (language: Pick<Language, 'face' | 'size'>) => Promise<GlyphCoverage | undefined>;

@@ -283,8 +283,11 @@ export function visualMode(actions: Actions) {
     const runs = textRuns(source, analysis);
     const classes = runs.flatMap(({from, to, attributes}) => {
       const className = Object.keys(attributes).map(effect => 'visual-' + effect).join(' ');
+      let style = attributes.color ? 'color:' + attributes.color + ';' : '';
+      // Keep invisible, reversed, and very large text editable in the Visual surface.
+      if (typeof attributes.size === 'string') style += 'font-size:' + Math.min(2, Math.max(0.75, Math.abs(Number(attributes.size)))) + 'em';
       return className ? [Decoration.mark({class: className,
-        attributes: {'data-text-run': String(from), ...(attributes.color && {style: 'color:' + attributes.color})}}).range(from, to)] : [];
+        attributes: {'data-text-run': String(from), ...(style && {style})}}).range(from, to)] : [];
     });
     const headers = layout.headers.map(header => Decoration.widget({widget: new PageWidget(header, header.page === layout.active, actions),
       block: true, side: -1}).range(header.at));

@@ -19,11 +19,11 @@ test('command validation reports only concrete known vanilla issues at their aut
   const body = 'Speech {anchor sideways}{s far}{break extra}{savedata}{+}\n' +
     ' # {anchor sideways}\n [madeline {n extra}]{anchor TOP}{s}{s -4}{+OTHER}{savedata customVariable}\n' +
     ' {trigger 0}{silent_trigger 3}{^ X}{/^}{femto_obfuscated X}{femto_caseshift}{femto_caseshift X}' +
-    ' {other {anchor sideways}}{other unexpected}{n';
+    ' {prismatic rainbow}{other {anchor sideways}}{other unexpected}{n';
   const results = commandWarnings('ENTRY', body);
   assert.deepEqual(results.map(({from, to, issue}) => [body.slice(from, to), issue]), [
     ['{anchor sideways}', 'anchor'], ['{s far}', 'space'], ['{break extra}', 'unexpected-arguments'],
-    ['{savedata}', 'missing-argument'], ['{+}', 'missing-argument'], ['{n', 'unclosed'],
+    ['{savedata}', 'missing-argument'], ['{+}', 'missing-argument'], ['{^ X}', 'scale-number'], ['{femto_obfuscated X}', 'obfuscation-number'], ['{n', 'unclosed'],
   ]);
   assert.deepEqual(commandWarnings('FONT', '{anchor sideways}'), []);
   assert.deepEqual(commandWarnings('ENTRY', '{unknown {n'), []);

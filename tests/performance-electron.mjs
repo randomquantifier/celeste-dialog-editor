@@ -22,6 +22,7 @@ if (realMod && !realContent) process.exit(0);
 const count = Number(process.env.BENCH_IDS || 2000);
 const problems = process.env.BENCH_PROBLEMS;
 const warningFixture = problems === 'scan' || process.env.BENCH_WARNING_FIXTURE === '1';
+const denseEffects = !realMod && process.env.BENCH_EFFECTS === '1';
 const stress = !realMod && process.env.BENCH_STRESS === '1';
 if (stress && count < 100) throw new Error('BENCH_STRESS requires at least 100 synthetic entries.');
 const folder = await mkdtemp(join(tmpdir(), 'celeste-performance-'));
@@ -36,8 +37,11 @@ try {
   await mkdir(profile);
   if (!realMod) {
     await mkdir(join(mod, 'Dialog'), {recursive: true});
+    const longText = '[MADELINE left normal]{~}' + 'A longer line of dialogue and text.{n}'.repeat(35) + '{/~}';
+    const effectText = ('{^ .75}{~}{femto_obfuscated 40 full}A longer line of text. ' +
+      '{/femto_obfuscated}{femto_caseshift}More words and characters.{/femto_caseshift}{/~}{/^}{n}').repeat(35);
     const source = Array.from({length: count}, (_, i) => 'ENTRY_' + i + '=' +
-      (i === 1 ? '[MADELINE left normal]{~}' + 'A longer line of dialogue and text.{n}'.repeat(35) + '{/~}' : 'Some short text.') +
+      (i === 1 ? longText : i === 2 && denseEffects ? effectText : 'Some short text.') +
       (warningFixture ? ' Hello，friend！' : '')).join('\r\n');
     const references = stress ? '\r\nREFERENCE_PROBE={+REFERENCE_MIDDLE}\r\nREFERENCE_MIDDLE={+ENTRY_0}' : '';
     await Promise.all(['English', 'French'].map(lang => writeFile(join(mod, 'Dialog', lang + '.txt'), source + references)));
@@ -189,6 +193,39 @@ try {
   await stage('Source', short, true);
   await stage('Visual', longer, false);
   await stage('Visual', longer, true);
+  let effectFrames;
+  if (denseEffects) {
+    await stage('Visual', 'ENTRY_2', false);
+    stages.at(-1).entry = 'dense effects';
+    // Observe the real paint loop on this disposable canvas. Count unique
+    // drawn tiles without retaining the tiles, and restore the methods afterward.
+    effectFrames = await run(`(async () => {
+      const editor = ${view}, doc = editor.state.doc, canvas = document.querySelector('.preview canvas');
+      const ctx = canvas.getContext('2d'), seen = new WeakSet(), durations = [], tiles = [];
+      const original = {clearRect: ctx.clearRect, save: ctx.save, restore: ctx.restore, drawImage: ctx.drawImage};
+      let start = 0, depth = 0, bytes = 0, count = 0, editorMutations = 0;
+      const observer = new MutationObserver(records => editorMutations += records.length);
+      observer.observe(editor.contentDOM, {childList: true, subtree: true, characterData: true});
+      ctx.clearRect = function(...args) {start = performance.now(); return original.clearRect.apply(this, args);};
+      ctx.save = function() {depth++; return original.save.call(this);};
+      ctx.restore = function() {
+        original.restore.call(this);
+        if (--depth === 0 && start) {durations.push(performance.now() - start); tiles.push(count);}
+      };
+      ctx.drawImage = function(image, ...args) {
+        if (image instanceof HTMLCanvasElement && !seen.has(image)) {seen.add(image); bytes += image.width * image.height * 4; count++;}
+        return original.drawImage.call(this, image, ...args);
+      };
+      try {
+        await new Promise(resolve => setTimeout(resolve, 2200));
+        return {durations, warmTiles: tiles[Math.floor(tiles.length / 2)], tiles: count, bytes,
+          stableDocument: editor.state.doc === doc, editorMutations};
+      } finally {Object.assign(ctx, original); observer.disconnect();}
+    })()`);
+    assert.ok(effectFrames.stableDocument && effectFrames.durations.length > 10 && effectFrames.editorMutations === 0);
+    const {durations, ...counts} = effectFrames;
+    effectFrames = {...counts, frames: durations.length, paintMs: stats(durations)};
+  }
   const second = await run(`[...document.querySelectorAll('select[aria-label="Second language"] option')].at(-1)?.value`);
   if (second) {
     await field('select[aria-label="Second language"]', second);
@@ -330,7 +367,7 @@ try {
   const heapBeforeCollection = await call('Runtime.getHeapUsage');
   await call('HeapProfiler.collectGarbage');
   const heapAfterCollection = await call('Runtime.getHeapUsage');
-  console.log(JSON.stringify({openingMs: +opening.toFixed(1), switchingMs: stats(switching.map(item => item.editorMs)), previewSwitchingMs: stats(switching.map(item => item.previewMs)), startup, stages, virtualChecks, stressChecks, problemsChecks, before, after,
+  console.log(JSON.stringify({openingMs: +opening.toFixed(1), switchingMs: stats(switching.map(item => item.editorMs)), previewSwitchingMs: stats(switching.map(item => item.previewMs)), startup, stages, effectFrames, virtualChecks, stressChecks, problemsChecks, before, after,
     heapBeforeCollection, heapAfterCollection}, null, 2));
 } finally {
   socket?.close();

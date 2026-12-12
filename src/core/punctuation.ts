@@ -31,7 +31,7 @@ function inlineFormatting(token: string) {
   if (!token.startsWith('{') || !token.endsWith('}')) return;
   const [name, arg] = token.slice(1, -1).trim().split(/\s+/, 2);
   if (name.startsWith('#')) return name === '#' && !arg ? 'close' : 'open';
-  if (/^\/?(?:[~*!]|big|>>)$/.test(name)) {
+  if (/^\/?(?:[~*!^]|big|>>|femto_caseshift|femto_obfuscated)$/.test(name)) {
     return name.startsWith('/') || (name === '>>' && !arg) ? 'close' : 'open';
   }
 }

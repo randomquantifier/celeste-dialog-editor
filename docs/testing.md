@@ -57,6 +57,7 @@ CELESTE_TEST_REAL=1 CELESTE_TEST_PINNED_CHINESE=1 \
 
 ## Benchmark and artifact options
 
+- `BENCH_EFFECTS=1 npm run bench` adds a synthetic entry with size, Wave, case shift and full obfuscation. It records paint times, unique drawn canvas tiles, typing latency and editor mutations during animation.
 - `BENCH_IDS` controls the synthetic entry count, with 2,000 as the default. `BENCH_STRESS=1` adds the generated-project edit, save, and switch stress case. Use at least 100 entries.
 - `BENCH_PROBLEMS=open` measures with Problems visible. `BENCH_PROBLEMS=scan` adds punctuation to the generated entries and exercises scanning, virtual rows, and cancellation. `BENCH_WARNING_FIXTURE=1` adds the same warnings without opening Problems.
 - `CELESTE_PROFILE=1 npm run bench` uses the profiling Electron renderer. Run `npm run build` afterward to restore the standard development renderer.

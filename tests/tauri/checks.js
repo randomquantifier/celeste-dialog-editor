@@ -430,14 +430,16 @@
         return ink;
       };
       const [, glyph] = expectedInk(40.5, 64, 6, 25);
+      await until(() => $('.preview-stage').getAttribute('aria-busy') === 'false' && canvas().getBoundingClientRect().height > 0,
+        'Unicode preview has settled and its canvas has a pointer target');
       const rect = canvas().getBoundingClientRect();
       canvas().dispatchEvent(new MouseEvent('click', {bubbles: true,
-        clientX: rect.left + rect.width * (glyph.left + glyph.right) / (2 * canvas().width),
-        clientY: rect.top + rect.height * (glyph.top + glyph.bottom) / (2 * canvas().height)}));
+        clientX: Math.round(rect.left + rect.width * (glyph.left + glyph.right + 1) / (2 * canvas().width)),
+        clientY: Math.round(rect.top + rect.height * (glyph.top + glyph.bottom + 1) / (2 * canvas().height))}));
       await until(() => {
         const source = view(), {from, to} = source.state.selection.main;
         return to - from === 2 && source.state.sliceDoc(from, to) === '𠀀';
-      }, 'Clicking the rendered glyph selects both UTF-16 code units');
+      }, 'Clicking the rendered glyph selects both UTF-16 code units ' + JSON.stringify({rect, glyph, selection: view().state.selection.main}));
 
       document.querySelectorAll('.segmented button')[1].click();
       const visual = await until(() => $('.visual-pane .cm-content')?.cmTile?.root?.view, 'Open supplementary text in Visual Mode');
@@ -460,7 +462,50 @@
       await until(() => canvas()?.dataset.previewEntry === 'UNICODE_INHERITED' && missing().length === 0,
         'Authored font size overrides a dependency text header');
       expectedInk(48.5, 96, 14, 4);
-      window.__celesteFunctionalResult = {ok: true, phase: 'Everest font resolution, invalid pages, supplementary selection, and fractional layout and effect buckets'};
+      const sized = await until(() => $('.visual-pane .cm-content')?.cmTile?.root?.view, 'Visual size editor');
+      const body = sized.state.doc.toString();
+      const scaledAt = body.indexOf('𐀀');
+      sized.dispatch({selection: {anchor: scaledAt, head: scaledAt + 2}});
+      const multiplier = await until(() => $('.attribute-size input'), 'Size attribute multiplier');
+      check(multiplier.value === '1.5', 'Read custom multiplier');
+      multiplier.value = '2';
+      multiplier.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+      await until(() => sized.state.doc.toString().includes('{^ 2}𐀀{/^}'), 'Size edit preserves the scalar');
+      history('z');
+      await until(() => sized.state.doc.toString() === body, 'Undo size edit');
+      history('Z');
+      await until(() => sized.state.doc.toString().includes('{^ 2}'), 'Redo size edit');
+      $('.save-button').click();
+      await until(() => !$('.save-button:enabled'), 'Save size edit');
+      await switchFont('Effects Check', 'EFFECTS_CHECK');
+      await until(() => canvas()?.dataset.previewEntry === 'EFFECTS_CHECK' && missing().length === 1 &&
+        missing()[0].includes('Case glyph unavailable for “A”'), 'Only the unavailable case alternate is reported');
+      // K has one equal-width alternative. T is centered by its advance and adds its own x offset.
+      const originalLeft = (1800 - 54) / 2;
+      const ink = inkBounds();
+      check(ink.length === 2 && Math.abs(ink[0].left - (originalLeft - 3)) <= 1 &&
+        Math.abs(ink[1].left - (originalLeft + 30)) <= 1, 'Draw the shifted T and the authored A');
+      $('.problem-location').click();
+      await until(() => {
+        const editor = view(), selection = editor.state.selection.main;
+        return editor.state.sliceDoc(selection.from, selection.to) === 'A';
+      }, 'Missing replacement navigation selects the authored scalar');
+      const editor = view(), original = editor.state.doc.toString(), k = original.indexOf('K');
+      editor.dispatch({selection: {anchor: k, head: k + 1}});
+      const pool = await until(() => $('.attribute-obfuscate button[aria-pressed]'), 'Compact obfuscation pool control');
+      check($('.attribute-obfuscate input').value === '0' && $('.attribute-caseshift'), 'Both overlapping attributes remain editable');
+      pool.click();
+      const full = original.replace('obfuscated 0}', 'obfuscated 0 full}');
+      await until(() => editor.state.doc.toString() === full, 'Change just the pool');
+      history('z');
+      await until(() => editor.state.doc.toString() === original, 'Undo restores exact authored text');
+      history('Z');
+      await until(() => editor.state.doc.toString() === full, 'Redo changes the pool');
+      $('.save-button').click();
+      await until(() => $('.statusbar').textContent.includes('No unsaved changes'), 'Save authored effect commands');
+      action('reload');
+      await until(() => view() !== editor && view()?.state.doc.toString() === full, 'Reopen saved effects from disk');
+      window.__celesteFunctionalResult = {ok: true, phase: 'bitmap buckets, supplementary selection, size editing, Femto pixels and fallback, Problems navigation, effect history and reopen'};
       return;
     }
     await until(() => $('.preview canvas')?.dataset.previewEntry === 'FIRST', 'First entry did not render');
@@ -794,16 +839,16 @@
     select(scopeFilter(), 'entry');
     select(ruleFilter(), 'command-validation');
     openEntry('COMMAND_CASE');
-    await until(() => messages().length === 3 && messages().some(message => message.includes('Top, Middle, or Bottom')) &&
+    await until(() => messages().length === 5 && messages().some(message => message.includes('obfuscation value')) && messages().some(message => message.includes('text scale')) && messages().some(message => message.includes('Top, Middle, or Bottom')) &&
       messages().some(message => message.includes('integer spacing')) && messages().some(message => message.includes('does not take arguments')),
-    'Only known vanilla command mistakes are reported');
+    'Known command mistakes are reported at their source spans');
     $('.problem-location').click();
     await until(() => selected() === '{anchor Sideways}', 'Command navigation selects exact authored text');
     const selection = view().state.selection.main;
     view().dispatch({changes: {from: selection.from, to: selection.to, insert: '{anchor middle}'}});
-    await until(() => messages().length === 2, 'Command check tracks unsaved fixes');
+    await until(() => messages().length === 4, 'Command check tracks unsaved fixes');
     history('z');
-    await until(() => messages().length === 3, 'Command check tracks undo');
+    await until(() => messages().length === 5, 'Command check tracks undo');
 
     select(ruleFilter(), 'duplicate-dialogue-id');
     select(scopeFilter(), 'mod');

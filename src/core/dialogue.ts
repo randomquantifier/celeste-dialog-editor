@@ -1,6 +1,7 @@
+import type {Substitution} from './text-substitution.ts';
 import {DialogueDocument} from './document.ts';
 import type {Entry, SourceSpan} from './document.ts';
-import {authoredDialogueLines, languageHeaders, portraitShorthand, reportsMissingGlyph} from './dialogue-syntax.ts';
+import {authoredDialogueLines, languageHeaders, portraitShorthand, reportsMissingGlyph, textScale, obfuscation} from './dialogue-syntax.ts';
 
 export type Expansion = {kind: 'insert' | 'runtime'; name: string; source: SourceSpan};
 export type Origin = {source: SourceSpan; via: readonly Expansion[]; sourceLineBreak?: boolean};
@@ -364,7 +365,7 @@ export type Portrait = {sprite: string; expression: string; right: boolean; flip
 type Pose = {seed: number; portrait: Portrait | null; since: number; beginUntil: number; talking: boolean; animationSince: number};
 export type Emoji = {width: number; height: number};
 export type Glyph = {
-  emoji?: string;
+  emoji?: string; substitution?: Substitution;
   index: number; origin: Origin; character: string; metric: Metric; x: number; y: number; at: number;
   color: string; scale: number; wave: boolean; shake: boolean; impact: boolean;
 };
@@ -427,6 +428,8 @@ export function compile(language: Language, id: string, font: Font,
   let scale = 1;
   let delay = 0.01;
   let wave = false;
+  let caseshift: Substitution | undefined;
+  let obfuscated: Substitution | undefined;
   let shake = false;
   let impact = false;
   let accumulated = 0;
@@ -502,7 +505,7 @@ export function compile(language: Language, id: string, font: Font,
       const punctuation = language.commas.includes(character) ? 0.15 : language.periods.includes(character) ? 0.3 : 0;
       if (!punctuation) talk(true);
       const origin = glyphOrigin(value, from + i, from + next);
-      page.glyphs.push({index: index++, origin, character, metric, emoji: emojis.get(metric.id)?.name, x, y, at: time, color, scale, wave, shake, impact});
+      page.glyphs.push({index: index++, origin, character, metric, emoji: emojis.get(metric.id)?.name, x, y, at: time, color, scale, wave, shake, impact, substitution: obfuscated ?? caseshift});
       sourcePositions.push({page: pages.length - 1, time, glyph: page.glyphs.length - 1, origin});
       lineScale = Math.max(lineScale, scale);
       lineEnd = x + metric.advance * scale;
@@ -567,6 +570,23 @@ export function compile(language: Language, id: string, font: Font,
       case '/*': shake = false; break;
       case '!': impact = true; break;
       case '/!': impact = false; break;
+      case 'femto_caseshift': caseshift = {kind: 'case'}; break;
+      case '/femto_caseshift': caseshift = undefined; break;
+      case 'femto_obfuscated': {
+        const {percent, full, invalid} = obfuscation(args);
+        if (invalid) diagnostics.add('Invalid obfuscation value (using 50): ' + args[0]);
+        obfuscated = {kind: 'obfuscate', allowOriginal: Math.fround(percent / 100), full};
+        break;
+      }
+      case '/femto_obfuscated': obfuscated = undefined; break;
+      case '^': {
+        const parsed = textScale(args[0], Math.max(1688, language.size * 2, font.lineHeight));
+        scale = parsed.value;
+        if (parsed.issue) diagnostics.add(parsed.issue === 'scale-number'
+          ? 'Invalid text scale (using 0): ' + args[0] : 'Unsafe text scale (using 1): ' + args[0]);
+        break;
+      }
+      case '/^': scale = 1; break;
       case 'big': scale = 1.5; break;
       case '/big': scale = 1; break;
       case '>>': delay = Number(args[0]) > 0 ? 0.01 / Number(args[0]) : 0.01; break;

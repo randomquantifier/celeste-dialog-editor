@@ -99,6 +99,34 @@ function analyzeEntry(file: string, id: string, input: EntryInput, settings: Dia
   return {findings: warnings.length ? entryFindings(file, id, body, warnings) : [], references};
 }
 
+async function analyzeWithReplacements(file: string, id: string, input: EntryInput, settings: DiagnosticSettings, font?: FontInputs) {
+  const result = analyzeEntry(file, id, input, settings, font);
+  const check = font?.coverage.replacements;
+  if (!font || !check || !settings.glyphs) return result;
+  const opener = /\{\s*femto_(?:caseshift|obfuscated)(?=\s|})/;
+  if (!opener.test(input.raw) && ![...(result.references ?? [])].some(key => opener.test(font.language.entries.get(key) ?? ''))) return result;
+  const issues = await check(font.language, id);
+  if (!issues.length) return result;
+  const body = normalizeBody(input.raw);
+  const projection = body === input.raw ? undefined : mapEntry(input.raw);
+  const local = (offset: number) => projection?.editorOffset(offset - input.from) ?? offset - input.from;
+  const seen = new Set<string>();
+  const warnings: Warning[] = [];
+  for (const {origin, character, cause} of issues) {
+    const anchor = origin.via[0]?.source ?? origin.source;
+    const from = local(anchor.from), to = local(anchor.to);
+    const key = [from, to, character, cause].join('/');
+    if (from < 0 || to > body.length || seen.has(key)) continue;
+    seen.add(key);
+    warnings.push({rule: 'missing-glyph', severity: 'warning', replacement: cause, character, from, to,
+      occurrences: [{from, to, source: origin.source}]});
+  }
+  warnings.sort((left, right) => left.from - right.from);
+  result.findings.push(...entryFindings(file, id, body, warnings));
+  result.findings.sort((left, right) => left.from - right.from);
+  return result;
+}
+
 function updateEntry(result: FileResult, key: string, analysis: ReturnType<typeof analyzeEntry>) {
   for (const reference of result.references.get(key) ?? []) {
     const callers = result.callers.get(reference);
@@ -155,7 +183,8 @@ export function useEntrySupplemental(file: string, id: string, session: Language
       try {font = await fontInputs(target, document, coverage);}
       catch { /* An invalid language header leaves coverage unavailable. */ }
       if (disposed || target.snapshot() !== document) return;
-      const analysis = analyzeEntry(file, entry.id, input, {fullWidth: false, spacing: false, glyphs, commands: false, duplicates: false}, font);
+      const analysis = await analyzeWithReplacements(file, entry.id, input, {fullWidth: false, spacing: false, glyphs, commands: false, duplicates: false}, font);
+      if (disposed || target.snapshot() !== document) return;
       references = analysis.references;
       if (!font || analysis.findings.length) {
         const bodyFindings = [...text, ...analysis.findings].sort((a, b) => a.from - b.from);
@@ -199,9 +228,10 @@ async function scanFile(file: string, document: DialogueDocument, session: Langu
         const group = duplicateFinding(file, document, indices);
         if (group) result.duplicates.push(group);
       }
-      const analysis = analyzeEntry(file, entry.id, entryInput(document, entry, session), settings, font);
+      const analysis = await analyzeWithReplacements(file, entry.id, entryInput(document, entry, session), settings, font);
       updateEntry(result, entry.id.toLowerCase(), analysis);
     }
+    if (!current()) return;
     if (++batchSize >= 128 || performance.now() >= deadline) {
       await pause();
       if (!current()) return;
@@ -325,9 +355,17 @@ export function useWideProblems(project: ProjectInfo | undefined, request: ScanR
             for (const id of edits) {
               const entry = snapshot.getEntry(id);
               const analysis = entry && !isDialogueMetadata(entry.id)
-                ? analyzeEntry(file, entry.id, entryInput(snapshot, entry, session), settings, font) : {findings: [], references: undefined};
+                ? await analyzeWithReplacements(file, entry.id, entryInput(snapshot, entry, session), settings, font) : {findings: [], references: undefined};
+              if (!current()) return;
+              if (session.snapshot() !== snapshot) {
+                const dirty = pending.get(file) ?? new Set<string>();
+                for (const edited of edits) dirty.add(edited);
+                pending.set(file, dirty);
+                break;
+              }
               updateEntry(next, id, analysis);
             }
+            if (session.snapshot() !== snapshot) continue;
             next = {...next, document: snapshot, fontUnavailable: settings.glyphs && coverage !== undefined && !font};
           }
           if (!next) continue;

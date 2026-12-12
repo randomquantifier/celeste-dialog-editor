@@ -327,3 +327,41 @@ test('lazy language catalogs share structural metadata while sources move after 
   assert.equal(after.text.slice(origin.source.from, origin.source.to), 'A');
   assert.equal(after.text.slice(origin.via[0].source.from, origin.via[0].source.to), '{+FIRST}');
 });
+
+test('size assigns the vanilla scale across lines, pages and reset commands', () => {
+  const body = '{^ .5}A{n}B{^ 2}C{big}A{/big}B{s 2}{^ 0}C{n}{^ -1}A{break}B{/^ ignored}C';
+  const score = compile(readLanguage('ENTRY=' + body), 'ENTRY', fixtureFont);
+  const [first, second] = score.pages;
+  assert.deepEqual(first.glyphs.map(g => [g.scale, g.x, g.y]), [
+    [.5, 0, 0], [.5, 0, 32], [2, 10, 32], [1.5, 50, 32], [1, 80, 32], [0, 110, 32], [-1, 0, 160],
+  ]);
+  assert.deepEqual(second.glyphs.map(g => [g.scale, g.x]), [[-1, 0], [1, -20]]);
+  const odd = compile(readLanguage('ENTRY={^}A{^ bad}B{^ 2e99}C{^ +2e0 extra}A'), 'ENTRY', fixtureFont);
+  assert.deepEqual(odd.pages[0].glyphs.map(g => g.scale), [1, 0, 1, 2]);
+  assert.equal(odd.diagnostics.size, 2);
+  const wrapped = compile(readLanguage('ENTRY=A{^ 40}BB{n}A{n}A{n}A'), 'ENTRY', fixtureFont);
+  assert.equal(wrapped.pages[0].lines, 4);
+  assert.ok(wrapped.pages[0].glyphs[1].y > 0);
+  assert.equal(wrapped.pages[1].glyphs[0].scale, 40);
+});
+
+test('Femto snapshots independent state across inserts, pages, repeated assignments and closers', () => {
+  const language = readLanguage('INNER=𠀀\nENTRY={femto_caseshift}A{femto_obfuscated}B{break}{~}' +
+    '{femto_obfuscated -5 FuLL extra}{+INNER}{/femto_obfuscated}{savedata Name}{/femto_caseshift}C');
+  const metric = {...fixtureFont.glyphs.get(65), id: 0x20000};
+  const font = {...fixtureFont, glyphs: new Map([...fixtureFont.glyphs, [metric.id, metric]])};
+  const score = compile(language, 'ENTRY', font, undefined, {playerName: 'B'});
+  const [a, b, supplementary, name, c] = score.pages.flatMap(page => page.glyphs);
+  assert.equal(a.substitution.kind, 'case');
+  assert.deepEqual(b.substitution, {kind: 'obfuscate', allowOriginal: .5, full: false});
+  assert.equal(supplementary.substitution.allowOriginal, Math.fround(-.05));
+  assert.equal(supplementary.substitution.full, true);
+  assert.equal(supplementary.wave, true);
+  assert.equal(supplementary.origin.source.to - supplementary.origin.source.from, 2);
+  assert.equal(supplementary.origin.via[0].kind, 'insert');
+  assert.equal(name.origin.via.at(-1).kind, 'runtime');
+  assert.equal(name.substitution.kind, 'case');
+  assert.equal(c.substitution, undefined);
+  const reverse = compile(readLanguage('D={femto_obfuscated 120}{femto_caseshift}A{/femto_caseshift}B{/femto_obfuscated}C'), 'D', font);
+  assert.deepEqual(reverse.pages[0].glyphs.map(g => g.substitution?.kind), ['obfuscate', 'obfuscate', undefined]);
+});
