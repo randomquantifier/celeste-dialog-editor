@@ -8,7 +8,7 @@ Use `{+ID}` for portability. The installed vanilla and Everest text loaders both
 
 I checked the IL of `Celeste.Language.FromTxt` in the original executable and the patched assembly including its generated regex and replacement callback. Both use `\{\+\s*(.*?)\}` and pass group 1 to a case-insensitive dictionary without trimming. Replaying the patterns in Mono against a synthetic dictionary confirmed the examples, including tab padding. This checks text loading in these builds only. Live gameplay, compiled exports, other versions and third-party overrides were not tested.
 
-Checkpoint B deliberately trims both sides of valid IDs for editor lookup and preserves the original padding on disk, including through rename. Preview can therefore succeed where the game fails. This difference remains in Phase 4.
+Checkpoint B and Phase 4 trimmed trailing padding during lookup. Checkpoint C follows the game's text loader. Preview reports the unresolved reference and command validation points to the trailing padding. Rename leaves invalid references untouched. Opening and applying the picker without a selection change preserves every byte. Explicitly choosing a replacement changes the lookup key, including trailing whitespace.
 
 ## Anchor
 

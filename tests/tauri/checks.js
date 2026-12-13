@@ -128,6 +128,8 @@
       }
       await applyWait();
       check(editor.state.doc === saved && !window.hasUnsavedChanges(), 'Apply changed a clean draft');
+      await until(() => $('.preview .diagnostics')?.textContent.includes('Unresolved or recursive insert: second '),
+        'Trailing padding is part of the game lookup key');
       $('.command-widget[title="{+ second }"] .command-menu').click();
       const applyReference = await until(() => $('.reference-picker[open] button[type=submit]:enabled'), 'Reference properties');
       applyReference.click();

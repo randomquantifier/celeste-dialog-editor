@@ -12,7 +12,7 @@ import {triggerSequence} from '../src/renderer/localization.ts';
 const session = bytes => new LanguageSession({sourceId: 'fixture', bytes, revision: 'saved'});
 
 test('one reference has the same target in Preview, glyphs, Visual, trigger comparison and rename', () => {
-  const token = '{+\t 雪_Id  }';
+  const token = '{+\t 雪_Id}';
   const source = '雪_ID=𠀀{trigger 04 cue}\r\nCALL=# literal ' + token + '\n  # ' + token + '\r  {future x}';
   const file = session(Buffer.from('\uFEFF' + source, 'utf16le').swap16());
   const language = file.language();
@@ -31,6 +31,27 @@ test('one reference has the same target in Preview, glyphs, Visual, trigger comp
   const [change] = buildRename(plan, true);
   assert.deepEqual(Buffer.from(change.after.toBytes()), Buffer.from('\uFEFF' +
     source.replace('雪_ID=', 'NEW=').replace('雪_Id', 'NEW'), 'utf16le').swap16());
+});
+
+test('game lookup skips only leading whitespace and never repairs a broken insert on read or rename', () => {
+  const body = '{+ id }{+ID\t}{+ID\u00a0}';
+  const bytes = Buffer.from('ID=𠀀\r\nCALL=' + body + '\nGOOD={+\t id}{+\u0085ID}');
+  const file = session(bytes);
+  const language = file.language();
+  const notes = new Set();
+  assert.equal(resolveEntry(language, 'CALL', notes), '[XXX][XXX][XXX]');
+  assert.deepEqual([...notes], ['id ', 'id\t', 'id\u00a0'].map(key => 'Unresolved or recursive insert: ' + key));
+  assert.equal(resolveEntry(language, 'GOOD', notes), '𠀀𠀀');
+  const scan = missingCharacters(language, 'CALL', {emoji: () => false, glyphs: new Set()});
+  assert.deepEqual(scan.missing, []);
+  assert.equal(scan.references.has('id'), false);
+  assert.deepEqual(commandWarnings('CALL', body).map(w => [body.slice(w.from, w.to), w.issue]),
+    ['{+ id }', '{+ID\t}', '{+ID\u00a0}'].map(raw => [raw, 'reference-padding']));
+  assert.deepEqual(commandWarnings('GOOD', '{+\t id}{+\u0085ID}\n # {+ ID }'), []);
+  const [change] = buildRename(planRename(new Map([['en', file]]), new Set(['en']), {from:'ID', to:'NEW'}), true);
+  assert.equal(change.after.text, 'NEW=𠀀\r\nCALL=' + body + '\nGOOD={+\t NEW}{+\u0085NEW}');
+  assert.equal(file.dirty, false);
+  assert.deepEqual(Buffer.from(file.document.toBytes()), bytes);
 });
 
 test('only a literal {+ opener expands, malformed targets retain compiler diagnostics', () => {
@@ -53,8 +74,8 @@ test('unchanged widget properties keep the authored spelling and defaults', () =
 test('property edits patch only requested fields', () => {
   const change = (raw, patch) => commandSource({...widgetProperties(raw), ...patch}, raw);
   assert.equal(change('{.50}', {value: '0.5'}), '{.50}');
-  assert.equal(change('{+ old }', {value: 'OLD'}), '{+ old }');
-  assert.equal(change('{+ old }', {value: 'NEW'}), '{+ NEW }');
+  assert.equal(change('{+ old}', {value: 'OLD'}), '{+ old}');
+  assert.equal(change('{+ old }', {value: 'NEW'}), '{+ NEW}');
   assert.equal(change('{anchor  TOP future }', {value: 'middle'}), '{anchor  middle future }');
   assert.equal(change('{trigger 004   cue   label }', {silent: true}), '{silent_trigger 004   cue   label }');
   assert.equal(change('{trigger 004   cue   label }', {value: '5'}), '{trigger 5   cue   label }');

@@ -130,6 +130,7 @@ const zh: Readonly<Record<string, string>> = {
   '“{command}” does not take arguments.': '指令“{command}”不接受参数。',
   '“{command}” expects Top, Middle, or Bottom.': '指令“{command}”应使用 Top、Middle 或 Bottom。',
   '“{command}” expects an integer spacing value.': '指令“{command}”需要整数空格参数。',
+  'Trailing whitespace is part of the reference ID and prevents lookup.': '引用 ID 末尾的空白字符会被视为 ID 的一部分，导致查找失败。',
   '“{command}” requires an argument.': '指令“{command}”缺少参数。',
   'Dialogue header': '对话条目标题',
   'Conflicting definitions': '冲突的定义',

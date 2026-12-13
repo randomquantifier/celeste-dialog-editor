@@ -28,6 +28,7 @@ const commandMessages: Record<CommandWarning['issue'], string> = {
   'scale-number': 'Invalid text scale. Preview uses 0.',
   'scale-range': 'Text scale exceeds preview precision. Preview uses 1.',
   space: '“{command}” expects an integer spacing value.',
+  'reference-padding': 'Trailing whitespace is part of the reference ID and prevents lookup.',
   'missing-argument': '“{command}” requires an argument.',
 };
 const noSubscribe = () => () => {};

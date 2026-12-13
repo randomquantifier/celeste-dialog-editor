@@ -44,7 +44,9 @@ export function ReferencePicker({library, initial = '', original, close, apply, 
   const chosen = visible.find(item => item.id.toLowerCase() === selected.toLowerCase());
   const exact = visible.find(item => item.id.toLowerCase() === search);
   const value = chosen?.id ?? exact?.id ?? (!visible.length && !source ? query.trim() || initial : '');
-  const command = commandSource({kind: 'reference', value}, original);
+  // Applying an untouched unresolved reference must preserve its exact spelling.
+  const command = original && !query && !source && selected === initial
+    ? original : commandSource({kind: 'reference', value}, original);
   const target = hovered || chosen?.id || exact?.id;
   const project = library?.project;
   const [previewRequested, setPreviewRequested] = useState(Boolean(initial));

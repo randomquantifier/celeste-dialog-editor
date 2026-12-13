@@ -1,9 +1,9 @@
-import {authoredDialogueLines, isDialogueMetadata, portraitShorthand, obfuscation, textScale} from './dialogue-syntax.ts';
+import {authoredDialogueLines, isDialogueMetadata, referenceTarget, portraitShorthand, obfuscation, textScale} from './dialogue-syntax.ts';
 import type {DialogueDocument, Entry} from './document.ts';
 import type {CommandWarning, DuplicateFinding, TranslationFinding} from './diagnostics.ts';
 
 const noArguments = new Set(['n', 'break', '~', '/~', '*', '/*', '!', '/!', 'big', '/big', '/>>', 'left', 'right']);
-const recognized = new Set([...noArguments, 'anchor', 's', 'savedata', '+', '^', '/^',
+const recognized = new Set([...noArguments, 'anchor', 's', 'savedata', '^', '/^',
   'femto_obfuscated', '/femto_obfuscated', 'femto_caseshift', '/femto_caseshift']);
 
 export function commandWarnings(id: string, body: string): CommandWarning[] {
@@ -15,15 +15,22 @@ export function commandWarnings(id: string, body: string): CommandWarning[] {
   let nested = false;
   function validate(to: number, unclosed = false) {
     if (nested) return;
+    if (command.startsWith('+')) {
+      const target = referenceTarget('{' + command + '}')!;
+      const issue = unclosed ? 'unclosed' : !target ? 'missing-argument'
+        : /\p{White_Space}$/u.test(target) ? 'reference-padding' : undefined;
+      if (issue) warnings.push({rule: 'command-validation', severity: 'warning', command: '+', from, to, issue});
+      return;
+    }
     const [name, ...args] = command.trim().split(/\s+/);
-    if (!recognized.has(name) || (name === '+' && !command.startsWith('+'))) return;
+    if (!recognized.has(name)) return;
     const issue = unclosed ? 'unclosed'
       : name === 'femto_obfuscated' && obfuscation(args).invalid ? 'obfuscation-number'
       : name === '^' ? textScale(args[0]).issue
       : noArguments.has(name) && args.length ? 'unexpected-arguments'
       : name === 'anchor' && (!args[0] || !/^(?:top|middle|bottom|[+-]?\d+)$/i.test(args[0])) ? 'anchor'
       : name === 's' && args[0] && !/^[+-]?\d+$/.test(args[0]) ? 'space'
-      : (name === '+' || name === 'savedata') && !args[0] ? 'missing-argument'
+      : name === 'savedata' && !args[0] ? 'missing-argument'
       : undefined;
     if (issue) warnings.push({rule: 'command-validation', severity: 'warning', command: name, from, to, issue});
   }

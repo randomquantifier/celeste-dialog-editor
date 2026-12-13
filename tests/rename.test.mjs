@@ -9,7 +9,7 @@ function session(name, text, unicode = false) {
 }
 
 test('rename edits only entry keys and opted-in references, preserving encoding, comments, and dirty ranges', () => {
-  const original = 'LANGUAGE=English\r\n  OLD=  Start  \r\n# leave {+OLD}\nREF=Call {+ old } and {+OLD2}\r\n';
+  const original = 'LANGUAGE=English\r\n  OLD=  Start  \r\n# leave {+OLD}\nREF=Call {+ old} and {+OLD2} and {+ old }\r\n';
   const english = session('English', original, true);
   english.edit('OLD', [{from: 5, to: 5, text:'   '}], 'Start   ');
   const modified = english.document.text;
@@ -25,7 +25,7 @@ test('rename edits only entry keys and opted-in references, preserving encoding,
   english.applyStructure(change.after, change.forward, change.ids);
   assert.equal(english.projection('New_Id').raw, 'Start   ');
   assert.deepEqual(Buffer.from(english.document.toBytes()),
-    Buffer.from('\uFEFF' + modified.replace('OLD=', 'New_Id=').replace('{+ old }', '{+ New_Id }'), 'utf16le'));
+    Buffer.from('\uFEFF' + modified.replace('OLD=', 'New_Id=').replace('{+ old}', '{+ New_Id}'), 'utf16le'));
   assert.equal(english.saved.text, original);
   english.applyStructure(change.before, change.backward, {from:'New_Id', to:'OLD'});
   assert.equal(english.document.text, modified);

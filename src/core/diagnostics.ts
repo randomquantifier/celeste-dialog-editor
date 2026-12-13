@@ -21,7 +21,7 @@ export type MissingGlyphWarning = {
 };
 export type CommandWarning = {
   rule: 'command-validation'; severity: 'warning'; from: number; to: number;
-  command: string; issue: 'unclosed' | 'unexpected-arguments' | 'anchor' | 'space' | 'scale-number' | 'scale-range' | 'obfuscation-number' | 'missing-argument'; fix?: never;
+  command: string; issue: 'unclosed' | 'unexpected-arguments' | 'anchor' | 'space' | 'scale-number' | 'scale-range' | 'obfuscation-number' | 'missing-argument' | 'reference-padding'; fix?: never;
 };
 export type Warning = PunctuationWarning | SpacingWarning | MissingGlyphWarning | CommandWarning;
 

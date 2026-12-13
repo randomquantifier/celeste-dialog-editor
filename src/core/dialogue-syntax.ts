@@ -28,9 +28,9 @@ export const dialogueInsert = /\{\+\s*.*?\}/g;
 export const dialogueId = /^[\p{L}\p{M}\p{Nd}\p{Pc}]+$/u;
 export function referenceTarget(raw: string) {
   if (!raw.startsWith('{+') || !raw.endsWith('}')) return;
-  const target = raw.slice(2, -1).trimStart();
-  const id = target.trimEnd();
-  return dialogueId.test(id) ? id : target;
+  // Celeste.Language.FromTxt consumes whitespace after '+' but looks up
+  // the captured key verbatim, including any whitespace before '}'.
+  return raw.slice(2, -1).replace(/^\p{White_Space}+/u, '');
 }
 
 export const portraitOptions = ['flip', 'upsidedown', 'pop'];
