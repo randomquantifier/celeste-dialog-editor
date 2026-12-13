@@ -23,12 +23,41 @@ const output = 'src-tauri/generated-licenses';
 await rm(output, {recursive: true, force: true});
 await mkdir(output, {recursive: true});
 
+// Reviewed upstream files omitted from crate archives. Keep matches version-specific
+// so a dependency update cannot silently inherit another version's notice.
+const objc2 = ['objc2-LICENSE.md', 'objc2-MIT.txt'];
+const supplements = {
+  'alloc-stdlib-0.3.0': ['alloc-stdlib-BSD.txt'],
+  'selectors-0.41.0': ['MPL-2.0.txt'],
+  'block2-0.6.2': objc2,
+  'dispatch2-0.3.1': objc2,
+  'objc2-0.6.5': objc2,
+  'objc2-encode-4.1.0': objc2,
+  'objc2-exception-helper-0.1.1': objc2,
+  'objc2-app-kit-0.3.2': objc2,
+  'objc2-core-foundation-0.3.2': objc2,
+  'objc2-core-graphics-0.3.2': objc2,
+  'objc2-foundation-0.3.2': objc2,
+  'objc2-io-surface-0.3.2': objc2,
+  'objc2-quartz-core-0.3.2': objc2,
+  'objc2-uniform-type-identifiers-0.3.2': objc2,
+  'objc2-web-kit-0.3.2': objc2,
+  'dlopen2-0.8.2': ['dlopen2-MIT.txt'],
+  'dlopen2_derive-0.4.3': ['dlopen2-MIT.txt'],
+  'libappindicator-sys-0.10.0': ['libappindicator-MIT.txt'],
+  'webview2-com-0.39.1': ['webview2-rs-MIT.txt'],
+  'webview2-com-macros-0.8.1': ['webview2-rs-MIT.txt'],
+  'webview2-com-sys-0.39.1': ['webview2-rs-MIT.txt', 'WebView2Loader-LICENSE.txt', 'WebView2Loader-NOTICE.txt'],
+};
+
 async function collect(kind, name, version, license, source, folder, licenseFile) {
   const destination = join(output, kind, name.replaceAll('/', '__') + '-' + version);
   const files = new Set((await readdir(folder, {withFileTypes: true})).filter(item =>
-    (item.isFile() || item.isDirectory()) && /^(licen[cs]es?|copying|notice|copyright)(?:[._-]|$)|[-_]licen[cs]e(?:[._-]|$)/i.test(item.name))
+    (item.isFile() || item.isDirectory()) && /^(licen[cs]es?|copying|notice|copyright|third[_-]party)(?:[._-]|$)|[-_]licen[cs]e(?:[._-]|$)/i.test(item.name))
     .map(item => item.name));
   if (licenseFile) files.add(licenseFile);
+  if (kind === 'rust' && name === 'regex-syntax') files.add('src/unicode_tables/LICENSE-UNICODE');
+  if (kind === 'rust' && name === 'tracing-core') files.add('src/spin/LICENSE');
   for (const file of files) {
     const relative = normalize(file).replaceAll('\\', '/');
     if (isAbsolute(file) || relative === '..' || relative.startsWith('../')) {
@@ -37,11 +66,21 @@ async function collect(kind, name, version, license, source, folder, licenseFile
     await mkdir(dirname(join(destination, file)), {recursive: true});
     await cp(join(folder, file), join(destination, file), {recursive: true, dereference: true});
   }
+  if (kind === 'rust') {
+    for (const file of supplements[name + '-' + version] ?? []) {
+      await mkdir(destination, {recursive: true});
+      await cp(join('src-tauri/notices', file), join(destination, file));
+      files.add(file);
+    }
+    if (!files.size) throw new Error('Review missing upstream notice for ' + name + ' ' + version);
+  }
   const revision = kind === 'rust'
     ? await readFile(join(folder, '.cargo_vcs_info.json'), 'utf8').then(text => JSON.parse(text).git?.sha1,
         error => { if (error.code !== 'ENOENT') throw error; })
     : undefined;
-  return {name, version, license, source, revision, files: [...files].sort()};
+  const sourceArchive = kind === 'rust' && license === 'MPL-2.0'
+    ? 'https://static.crates.io/crates/' + name + '/' + name + '-' + version + '.crate' : undefined;
+  return {name, version, license, source, revision, sourceArchive, files: [...files].sort()};
 }
 const rust = [];
 for (const id of todo.slice(1)) {

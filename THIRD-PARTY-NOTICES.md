@@ -31,7 +31,21 @@ The experimental packages include the shared React and CodeMirror editor, the Ta
 | reqwest and native-tls | Apache-2.0 or MIT. Preset downloads use the platform TLS backend. [reqwest](https://github.com/seanmonstar/reqwest) · [native-tls](https://github.com/sfackler/rust-native-tls) |
 | rustix and windows-sys | rustix is Apache-2.0 with LLVM exception, Apache-2.0, or MIT. windows-sys is MIT or Apache-2.0. [rustix](https://github.com/bytecodealliance/rustix) and [windows-sys](https://github.com/microsoft/windows-rs) |
 
-Exact dependency versions are recorded in `src-tauri/Cargo.lock`, `package-lock.json`, and the FreeType source pin. The bundle includes a `licenses/` directory with a target-specific inventory and license files for Rust crates, renderer JavaScript packages, and FreeType. Crates without a license file in their published archive are listed by version, license identifier and source. The [release checklist](docs/experimental-release.md) tracks upstream notices, source availability and the separate Linux AppImage review.
+Exact dependency versions are recorded in `src-tauri/Cargo.lock`, `package-lock.json`, and the FreeType source pin. Each package contains a target-specific `licenses/inventory.json` and the corresponding files under `licenses/rust`, `licenses/npm` and `licenses/native`. On macOS these are in `Contents/Resources` inside the application. The inventory includes upstream notices omitted from individual crate archives.
+
+The macOS package uses the MIT option for the objc2 family. Its upstream licensing explanation accompanies the MIT text. The Linux Rust bindings for libappindicator use the MIT option. On Windows, the Microsoft WebView2 loader license and notices accompany the webview2-com-sys Rust binding. The WebView2 Runtime is distributed separately.
+
+### Mozilla Public License 2.0 source
+
+The following unmodified components are governed by the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/). The package includes the license text. Download the corresponding source archives directly from crates.io using these links or the `sourceArchive` fields in the inventory. Each `.crate` is a gzip-compressed tar archive.
+
+- [cssparser 0.38.0](https://static.crates.io/crates/cssparser/cssparser-0.38.0.crate)
+- [cssparser-macros 0.7.1](https://static.crates.io/crates/cssparser-macros/cssparser-macros-0.7.1.crate)
+- [dtoa-short 0.3.5](https://static.crates.io/crates/dtoa-short/dtoa-short-0.3.5.crate)
+- [option-ext 0.2.0](https://static.crates.io/crates/option-ext/option-ext-0.2.0.crate)
+- [selectors 0.41.0](https://static.crates.io/crates/selectors/selectors-0.41.0.crate)
+
+### FreeType
 
 Portions of this software are copyright © 1996–2026 The FreeType Project (https://freetype.org). All rights reserved.
 
