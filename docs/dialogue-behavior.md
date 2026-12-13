@@ -2,6 +2,14 @@
 
 These observations come from the locally installed vanilla Celeste assembly and the Everest-patched assembly. The relevant methods have the same behavior in both for these cases.
 
+## Inserted dialogue and padding
+
+Use `{+ID}` for portability. The installed vanilla and Everest text loaders both accept leading whitespace after the plus. Trailing whitespace is part of the lookup key. With only `ID` defined, `{+ id}` resolves and `{+ ID }` normally produces `[XXX]`. A space before the plus prevents the insert match.
+
+I checked the IL of `Celeste.Language.FromTxt` in the original executable and the patched assembly including its generated regex and replacement callback. Both use `\{\+\s*(.*?)\}` and pass group 1 to a case-insensitive dictionary without trimming. Replaying the patterns in Mono against a synthetic dictionary confirmed the examples, including tab padding. This checks text loading in these builds only. Live gameplay, compiled exports, other versions and third-party overrides were not tested.
+
+Checkpoint B deliberately trims both sides of valid IDs for editor lookup and preserves the original padding on disk, including through rename. Preview can therefore succeed where the game fails. This difference remains in Phase 4.
+
 ## Anchor
 
 `Celeste.FancyText.Parse` recognizes `anchor` and parses the first argument against `FancyText.Anchors` with case-insensitive matching. The named values are `Top`, `Middle`, and `Bottom`. `Celeste.Textbox.RunRoutine` applies the anchor and closes an already open box before changing its position. `Textbox.Render` chooses the vertical offset when there is no explicit render offset. The editor authors the three named values and keeps its preview cropped to the textbox.

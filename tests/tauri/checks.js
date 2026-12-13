@@ -34,8 +34,9 @@
     view().contentDOM.dispatchEvent(event);
   };
   const action = detail => window.dispatchEvent(new CustomEvent('editor-file-action', {detail}));
-  const spacingSetting = () => [...document.querySelectorAll('.settings label')].find(label =>
-    label.textContent.includes('Warn about ASCII punctuation spacing'))?.querySelector('input');
+  const diagnosticSetting = text => [...document.querySelectorAll('.settings label')].find(label =>
+    label.textContent.includes(text))?.querySelector('input');
+  const spacingSetting = () => diagnosticSetting('Warn about ASCII punctuation spacing');
   const closeSettings = () => $('[aria-label="Close settings"]').click();
   const openFileMenu = () => {
     $('.file-menu').open = true;
@@ -78,6 +79,11 @@
       await until(view, 'Generated project reopened after WebView reload');
       action('settings');
       await until(() => spacingSetting()?.checked, 'ASCII setting persisted across WebView reload');
+      check(diagnosticSetting('Warn about full-width punctuation').checked &&
+        !diagnosticSetting('Warn about missing bitmap font glyphs').checked &&
+        diagnosticSetting('Validate known vanilla dialogue commands').checked &&
+        !diagnosticSetting('Check for duplicate dialogue IDs').checked,
+      'Independent diagnostic settings survive reload');
       check($('select[aria-label="Reference language"]')?.value === 'English.txt' ||
         [...document.querySelectorAll('.settings select')].some(select => select.value === 'English.txt'),
       'Authored translation configuration persisted across WebView reload');
@@ -109,6 +115,9 @@
     if (window.__celesteTestFidelity) {
       const editor = await until(view, 'Open generated dialogue');
       const saved = editor.state.doc;
+      await until(() => $('.cursor-button:enabled'), 'Initial preview ready');
+      select($('.playback .speed'), '1.5');
+      $('.static-control input').click();
       document.querySelectorAll('.segmented button')[1].click();
       async function applyWait() {
         const button = await until(() => $('button[aria-label="Edit .50 s"]'), 'Wait chip');
@@ -132,6 +141,10 @@
       await until(() => editor.state.doc.eq(saved) && !window.hasUnsavedChanges(), 'One undo restores the saved source');
       history('Z');
       await until(() => editor.state.doc.eq(draft), 'Redo restores only the authored edit');
+      await until(() => $('.cursor-button:enabled'), 'Preview reflects redo');
+      $('.cursor-button').click();
+      check($('.static-control input').checked && $('.playback .speed').value === '1.5' &&
+        $('.playback button[title=Play]'), 'Static playback and speed survive editing and history');
       window.__celesteFunctionalResult = {ok: true, phase: 'unchanged properties preserve source, dirty state and history'};
       return;
     }
@@ -1056,6 +1069,12 @@
     await until(() => messages().length === 0 && $('.source-pane.active-pane .panel-heading code')?.textContent === 'REF_ONLY=' &&
       $('.statusbar').textContent.includes('1 unsaved file') && document.querySelectorAll('.visual-pane').length === 2,
     'Creating a target entry uses the unsaved bilingual session and immediately updates coverage');
+    action('settings');
+    await until(spacingSetting, 'Edit independent diagnostics before reload');
+    diagnosticSetting('Warn about missing bitmap font glyphs').click();
+    diagnosticSetting('Check for duplicate dialogue IDs').click();
+    await until(() => localStorage.getItem('check-missing-glyphs') === 'off' &&
+      localStorage.getItem('check-duplicate-ids') === 'off', 'Existing diagnostic preference keys');
     sessionStorage.setItem('verify-spacing-reload', '1');
     location.reload();
   } catch (error) {

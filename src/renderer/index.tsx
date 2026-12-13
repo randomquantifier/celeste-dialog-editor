@@ -6,7 +6,7 @@ import {diagnostic, setInterfaceLanguage, t} from './language.ts';
 import {defaultAppearance, selectedTheme} from '../theme.ts';
 import type {Appearance} from '../theme.ts';
 import {applyTheme} from './appearance.tsx';
-import {Profiler, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {Profiler, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {uiLanguage} from '../i18n.ts';
 import {defaultUiScale, parseUiScale, stepUiScale} from '../ui-scale.ts';
 import type {UiScale} from '../ui-scale.ts';
@@ -56,7 +56,36 @@ type Slot = 0 | 1;
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 const mac = /mac/i.test(navigator.platform);
 const label = (file: string) => file.replace(/\.txt$/i, '');
-const punctuationPreference = 'check-full-width-punctuation';
+
+const diagnosticKeys: Record<keyof DiagnosticSettings, string> = {
+  fullWidth: 'check-full-width-punctuation',
+  spacing: 'check-ascii-punctuation-spacing',
+  glyphs: 'check-missing-glyphs',
+  commands: 'validate-commands',
+  duplicates: 'check-duplicate-ids',
+};
+
+function readDiagnosticSettings(): DiagnosticSettings {
+  function enabled(rule: keyof DiagnosticSettings, byDefault = true) {
+    try {
+      const value = localStorage.getItem(diagnosticKeys[rule]);
+      return byDefault ? value !== 'off' : value === 'on';
+    } catch {return byDefault;}
+  }
+  return {
+    fullWidth: enabled('fullWidth'), spacing: enabled('spacing', false), glyphs: enabled('glyphs'),
+    commands: enabled('commands'), duplicates: enabled('duplicates'),
+  };
+}
+
+// Extra layers affect resources, but the authored files still belong to the same project.
+function projectChange(current: ProjectPaths | undefined, next: ProjectPaths) {
+  if (current?.content !== next.content || current.mod !== next.mod) return 'replace';
+  const layers = current.extras ?? [];
+  const proposed = next.extras ?? [];
+  return layers.length === proposed.length && layers.every((path, index) => path === proposed[index])
+    ? 'unchanged' : 'refresh';
+}
 
 type RenameDraft = {
   id: string; file: string; name: string; all: boolean; update: boolean; error: string;
@@ -71,26 +100,7 @@ type ExplorerAction = RenameAction | ReorderAction | DeleteAction;
 function App() {
   const [language, setLanguage] = useState<UiLanguage>('en');
   const [languageError, setLanguageError] = useState('');
-  const [checkPunctuation, setCheckPunctuation] = useState(() => {
-    try {return localStorage.getItem(punctuationPreference) !== 'off';}
-    catch {return true;}
-  });
-  const spacingPreference = 'check-ascii-punctuation-spacing';
-  const glyphPreference = 'check-missing-glyphs';
-  const [checkSpacing, setCheckSpacing] = useState(() => {
-    try {return localStorage.getItem(spacingPreference) === 'on';}
-    catch {return false;}
-  });
-  const [checkGlyphs, setCheckGlyphs] = useState(() => {
-    try {return localStorage.getItem(glyphPreference) !== 'off';}
-    catch {return true;}
-  });
-  const [structural, setStructural] = useState(() => {
-    try {return {commands: localStorage.getItem('validate-commands') !== 'off', duplicates: localStorage.getItem('check-duplicate-ids') !== 'off'};}
-    catch {return {commands: true, duplicates: true};}
-  });
-  const diagnosticSettings = useMemo<DiagnosticSettings>(() =>
-    ({fullWidth: checkPunctuation, spacing: checkSpacing, glyphs: checkGlyphs, ...structural}), [checkPunctuation, checkSpacing, checkGlyphs, structural]);
+  const [diagnosticSettings, setDiagnosticSettings] = useState(readDiagnosticSettings);
   const [fontCoverage, setFontCoverage] = useState<{projectId: string; lookup: FontCoverageLookup | null}>();
   const onFontCoverage = useCallback((projectId: string, lookup: FontCoverageLookup | null) => {
     setFontCoverage({projectId, lookup});
@@ -141,10 +151,8 @@ function App() {
   const renameRequest = useRef(0);
   const explorerHistory = useRef<{undo: ExplorerAction[]; redo: ExplorerAction[]}>({undo: [], redo: []});
   const [draggedId, setDraggedId] = useState<string>();
-  const dragSource = useRef<string>(undefined);
   const [drop, setDrop] = useState<{id: string; after: boolean}>();
-  const [message, setMessage] = useState('');
-  const [error, setError] = useState(false);
+  const [notice, setNotice] = useState<{message: string; error: boolean}>();
   const [leftWidth, setLeftWidth] = useState(0.37);
   const [previewHeight, setPreviewHeight] = useState(0.48);
   const [mode, setMode] = useState<'source' | 'visual'>('source');
@@ -237,8 +245,14 @@ function App() {
   const sortableIds = canReorder ? session?.reorderableIds() : undefined;
   const reorderable = useMemo(() => new Set(sortableIds), [sortableIds]);
 
+  // A session can advance between a render and a selection event. Check the
+  // live document each time instead of caching a match for the entire render.
+  function layoutFor(session?: LanguageSession) {
+    return layouts.find(layout => layout.session === session && layout.snapshot === session?.document && layout.id === entryId);
+  }
+
   const headers = useMemo(() => sessions.map(item => {
-    const layout = layouts.find(layout => layout.session === item && layout.snapshot === item?.document && layout.id === entryId);
+    const layout = layoutFor(item);
     if (!item || !layout || !item.document.getEntry(entryId)) return undefined;
     const span = item.projection(entryId);
     return pageHeaders(layout.score, item.document.sourceId, span, span.text);
@@ -257,7 +271,7 @@ function App() {
     if (slot === active) toolbarUpdates.dispatchEvent(new Event('editor-update'));
     if (mounted) redraw();
     const target = sessions[slot];
-    const layout = layouts.find(item => item.session === target && item.snapshot === target?.document && item.id === entryId);
+    const layout = layoutFor(target);
     if (mode !== 'visual' || !editor?.hasFocus || !target || !layout || !target.document.getEntry(entryId)) return;
     const projection = target.projection(entryId);
     const selection = editor.state.selection.main;
@@ -279,9 +293,8 @@ function App() {
   }
 
   function redraw() {refresh(count => count + 1);}
-  function status(text: string, problem = false) {
-    setMessage(text);
-    setError(problem);
+  function status(message: string, error = false) {
+    setNotice(message ? {message, error} : undefined);
   }
   // Tauri asks at exit. Read the documents directly, including inactive languages.
   useLayoutEffect(() => {
@@ -304,7 +317,7 @@ function App() {
       redraw();
       syncDirty();
     }
-    if (message && !saving) status('');
+    if (notice && !saving) status('');
   }
 
   function cancelRename() {
@@ -399,6 +412,7 @@ function App() {
     focusEntry('');
     activeProject.current = next.id;
     languageRequest.current = languageRequest.current.map(request => request + 1);
+    let partial = false;
     if (keepDrafts) {
       syncDirty();
       const refreshed = await Promise.allSettled([...sessionMap.current].map(async ([file, session]) => {
@@ -406,29 +420,26 @@ function App() {
         if (activeProject.current === next.id) session.replaceResources(resources);
       }));
       if (activeProject.current !== next.id) return false;
-      setProject(next);
-      setLayouts([]);
-      setPageRequest(undefined);
-      dismissWidget();
-      setContext(nextContext);
-      setPreferences(await window.editor.preferences());
-      const partial = refreshed.some(result => result.status === 'rejected');
-      status(partial ? [success, 'Some dialogue resources could not be refreshed.'].filter(Boolean).join(' · ') : success, partial);
-      return true;
+      partial = refreshed.some(result => result.status === 'rejected');
+    } else {
+      sessionMap.current = new Map();
+      explorerHistory.current = {undo: [], redo: []};
+      setLanguages(['', '']);
+      setActive(0);
+      setEntryId('');
+      setFilter('');
+      status('');
     }
-    sessionMap.current = new Map();
-    explorerHistory.current = {undo: [], redo: []};
     setProject(next);
     setLayouts([]);
     setPageRequest(undefined);
     dismissWidget();
     setContext(nextContext);
-    setLanguages(['', '']);
-    setActive(0);
-    setEntryId('');
-    setFilter('');
-    status('');
     setPreferences(await window.editor.preferences());
+    if (keepDrafts) {
+      status(partial ? [success, 'Some dialogue resources could not be refreshed.'].filter(Boolean).join(' · ') : success, partial);
+      return true;
+    }
     const file = next.languages.find(name => name.toLowerCase() === 'english.txt') ?? next.languages[0];
     if (file) await chooseLanguage(next, file, 0);
     return true;
@@ -476,9 +487,9 @@ function App() {
         paths = {mod, content};
         if (project?.paths.mod === mod) paths.extras = project.paths.extras;
       }
-      const sameProject = project?.paths.content === paths.content && project.paths.mod === paths.mod;
-      if (sameProject && JSON.stringify(project.paths.extras ?? []) === JSON.stringify(paths.extras ?? [])) return;
-      if (await activate(paths, context, sameProject)) setSettingsOpen(false);
+      const change = projectChange(project?.paths, paths);
+      if (change === 'unchanged') return;
+      if (await activate(paths, context, change === 'refresh')) setSettingsOpen(false);
     } catch (error) {status(cleanError(error), true);}
     finally {
       opening.current = false;
@@ -512,9 +523,10 @@ function App() {
     setBusy(true);
     try {
       const keys = validatedShortcuts(proposed);
-      const sameProject = project?.paths.content === paths.content && project.paths.mod === paths.mod;
-      if (paths.mod && (!sameProject || JSON.stringify(project.paths.extras ?? []) !== JSON.stringify(paths.extras ?? []))) {
-        if (!(await activate(paths, nextContext, sameProject))) return;
+      const change = projectChange(project?.paths, paths);
+      if (paths.mod && change !== 'unchanged') {
+        const opened = await activate(paths, nextContext, change === 'refresh');
+        if (!opened) return;
       }
       await window.editor.setContext(nextContext, keys, paths.content || undefined);
       setContext(nextContext);
@@ -538,6 +550,14 @@ function App() {
     setLanguage(next);
     setLanguageError('');
     void window.editor.setUiLanguage(next).catch(() => setLanguageError('Could not save the interface language.'));
+  }
+
+  function changeDiagnostic(rule: keyof DiagnosticSettings, enabled: boolean) {
+    setDiagnosticSettings(previous => ({...previous, [rule]: enabled}));
+    try {localStorage.setItem(diagnosticKeys[rule], enabled ? 'on' : 'off');}
+    catch {
+      setSettingsError(rule === 'fullWidth' ? t('Could not save the punctuation setting.') : t('Could not save the diagnostics setting.'));
+    }
   }
 
   function openSettings() {
@@ -729,18 +749,16 @@ function App() {
     const history = explorerHistory.current;
     history[direction].pop();
     history[direction === 'undo' ? 'redo' : 'undo'].push(action);
-    redraw();
     return true;
   }
 
   function clearDrag() {
-    dragSource.current = undefined;
     setDraggedId(undefined);
     setDrop(undefined);
   }
 
   function reorderEntry(target: string, afterTarget: boolean) {
-    const id = dragSource.current;
+    const id = draggedId;
     clearDrag();
     if (!session || !id || !canReorder || !reorderable.has(id) || !reorderable.has(target) || id === target) return;
     const before = [...reorderable];
@@ -808,72 +826,75 @@ function App() {
     }
   }
 
-  useEffect(() => {
-    function keyboard(event: KeyboardEvent) {
-      if (event.key === 'Escape' && fileMenu.current?.open) fileMenu.current.open = false;
-      if (event.isComposing || definitionView || deletion) return;
-      const mod = mac ? event.metaKey : event.ctrlKey;
-      const key = event.key.toLowerCase();
-      // AppKit can consume a key equivalent before WKWebView receives it. A key
-      // that does reach the window needs a renderer action or native fallthrough.
-      if (mod && !(mac ? event.ctrlKey : event.metaKey) && !event.altKey) {
-        const zoom = key === '+' || key === '=' ? 1 : key === '-' ? -1 : key === '0' && !event.shiftKey ? 0 : undefined;
-        const open = key === 'o' && !event.shiftKey;
-        if (open || zoom !== undefined) {
-          event.preventDefault();
-          event.stopPropagation();
-          if (!event.repeat) {
-            if (open) runFileAction('open');
-            else if (zoom !== undefined) {
-              const next = stepUiScale(pendingScale.current, zoom);
-              if (next !== pendingScale.current || scaleError) changeUiScale(next);
-            }
+  // One pair of listeners for the window lifetime, using the latest committed
+  // menu actions and modal state even when an editor is being replaced.
+  const keyboard = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key === 'Escape' && fileMenu.current?.open) fileMenu.current.open = false;
+    if (event.isComposing || definitionView || deletion) return;
+    const mod = mac ? event.metaKey : event.ctrlKey;
+    const key = event.key.toLowerCase();
+    // AppKit can consume a key equivalent before WKWebView receives it. A key
+    // that does reach the window needs a renderer action or native fallthrough.
+    if (mod && !(mac ? event.ctrlKey : event.metaKey) && !event.altKey) {
+      const zoom = key === '+' || key === '=' ? 1 : key === '-' ? -1 : key === '0' && !event.shiftKey ? 0 : undefined;
+      const open = key === 'o' && !event.shiftKey;
+      if (open || zoom !== undefined) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) {
+          if (open) runFileAction('open');
+          else if (zoom !== undefined) {
+            const next = stepUiScale(pendingScale.current, zoom);
+            if (next !== pendingScale.current || scaleError) changeUiScale(next);
           }
-          return;
         }
-      }
-      if (settingsOpen || fontGeneratorOpen || widgetEdit || document.querySelector('.command-picker[open]')) return;
-      if (adding && !entryMenu && key === 'escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        cancelNewId();
         return;
       }
-      if (mod && key === 't' && !event.altKey && !event.shiftKey && !(mac ? event.ctrlKey : event.metaKey)) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat && !views.some(({current}) => current?.composing || current?.compositionStarted)) runFileAction('new-id');
-        return;
-      }
-      const undoDirection = mod && key === 'z' ? (event.shiftKey ? 'redo' : 'undo')
-        : (!mac && mod && key === 'y' ? 'redo' : undefined);
-      if (undoDirection && !event.altKey && event.target instanceof Element) {
-        const action = explorerAction(undoDirection);
-        const id = action?.kind === 'rename' ? action.ids[undoDirection === 'undo' ? 'to' : 'from'] : undefined;
-        if (action && (event.target.closest('.entry-list, .explorer-actions') ||
-            (event.target.closest('.cm-content') && entryId === id))) {
-          event.preventDefault();
-          event.stopPropagation();
-          if (!event.repeat) undoExplorer(undoDirection);
-          return;
-        }
-      }
-      const fileModifier = mod && (!mac || (!event.ctrlKey && !event.altKey));
-      const settings = fileModifier && key === ',' && (!mac || !event.shiftKey);
-      const reload = key === 'f5' && (!mac || !(event.metaKey || event.ctrlKey || event.altKey || event.shiftKey));
-      if (!(fileModifier && key === 's') && !reload && !settings) return;
-      event.preventDefault();
-      if (mac) event.stopPropagation();
-      if (!event.repeat) runFileAction(settings ? 'settings' : reload ? 'reload' : event.shiftKey ? 'save-all' : 'save');
     }
+    if (settingsOpen || fontGeneratorOpen || widgetEdit || document.querySelector('.command-picker[open]')) return;
+    if (adding && !entryMenu && key === 'escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelNewId();
+      return;
+    }
+    if (mod && key === 't' && !event.altKey && !event.shiftKey && !(mac ? event.ctrlKey : event.metaKey)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat && !views.some(({current}) => current?.composing || current?.compositionStarted)) runFileAction('new-id');
+      return;
+    }
+    const undoDirection = mod && key === 'z' ? (event.shiftKey ? 'redo' : 'undo')
+      : (!mac && mod && key === 'y' ? 'redo' : undefined);
+    if (undoDirection && !event.altKey && event.target instanceof Element) {
+      const action = explorerAction(undoDirection);
+      const id = action?.kind === 'rename' ? action.ids[undoDirection === 'undo' ? 'to' : 'from'] : undefined;
+      if (action && (event.target.closest('.entry-list, .explorer-actions') ||
+          (event.target.closest('.cm-content') && entryId === id))) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) undoExplorer(undoDirection);
+        return;
+      }
+    }
+    const fileModifier = mod && (!mac || (!event.ctrlKey && !event.altKey));
+    const settings = fileModifier && key === ',' && (!mac || !event.shiftKey);
+    const reload = key === 'f5' && (!mac || !(event.metaKey || event.ctrlKey || event.altKey || event.shiftKey));
+    if (!(fileModifier && key === 's') && !reload && !settings) return;
+    event.preventDefault();
+    if (mac) event.stopPropagation();
+    if (!event.repeat) runFileAction(settings ? 'settings' : reload ? 'reload' : event.shiftKey ? 'save-all' : 'save');
+  });
+  const nativeAction = useEffectEvent((event: Event) => runFileAction((event as CustomEvent<string>).detail));
+
+  useEffect(() => {
     window.addEventListener('keydown', keyboard, true);
-    const nativeAction = (event: Event) => runFileAction((event as CustomEvent<string>).detail);
     window.addEventListener('editor-file-action', nativeAction);
     return () => {
       window.removeEventListener('keydown', keyboard, true);
       window.removeEventListener('editor-file-action', nativeAction);
     };
-  });
+  }, []);
 
   function create(id: string, slot: Slot, target = sessions[slot]) {
     if (!target) return;
@@ -1027,8 +1048,7 @@ function App() {
       problemPage.current = undefined;
       return;
     }
-    const target = sessions[slot];
-    if (!layouts.some(item => item.session === target && item.snapshot === target?.document && item.id === entryId)) return;
+    if (!layoutFor(sessions[slot])) return;
     problemPage.current = undefined;
     editorSelection(slot, view);
   }, [layouts, problemTarget, mode]);
@@ -1092,6 +1112,7 @@ function App() {
     menuSync.current = menuSync.current.then(() => sync(JSON.parse(serializedMenu))).catch(error => console.error(error));
   }, [serializedMenu]);
 
+  const message = diagnostic(notice?.message ?? '');
   return <div className="app-shell">
     <header className="toolbar">
       <details className="file-menu" ref={fileMenu}>
@@ -1162,7 +1183,7 @@ function App() {
           </form>}
           <div className="entry-list" ref={explorer.ref} onScroll={explorer.onScroll}
             onDragOver={event => {
-              if (!dragSource.current || !canReorder) return;
+              if (!draggedId || !canReorder) return;
               const list = event.currentTarget;
               const rect = list.getBoundingClientRect();
               if (event.clientY < rect.top + 22) list.scrollTop -= 12;
@@ -1199,14 +1220,13 @@ function App() {
                 data-drop={drop?.id === key ? (drop.after ? 'after' : 'before') : undefined}
                 onDragStart={event => {
                   if (!reorderable.has(key)) {event.preventDefault(); return;}
-                  dragSource.current = key;
                   setDraggedId(key);
                   event.dataTransfer.effectAllowed = 'move';
                   event.dataTransfer.setData('text/plain', id);
                 }}
                 onDragEnd={clearDrag}
                 onDragOver={event => {
-                  if (!dragSource.current || !reorderable.has(key) || dragSource.current === key) return;
+                  if (!draggedId || !reorderable.has(key) || draggedId === key) return;
                   event.preventDefault();
                   event.dataTransfer.dropEffect = 'move';
                   const bounds = event.currentTarget.getBoundingClientRect();
@@ -1217,7 +1237,7 @@ function App() {
                   if (drop?.id === key && !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDrop(undefined);
                 }}
                 onDrop={event => {
-                  if (!dragSource.current || !reorderable.has(key)) return;
+                  if (!draggedId || !reorderable.has(key)) return;
                   event.preventDefault();
                   const bounds = event.currentTarget.getBoundingClientRect();
                   reorderEntry(key, event.clientY > bounds.top + bounds.height / 2);
@@ -1264,7 +1284,7 @@ function App() {
           {([0, 1] as const).filter(slot => slot === 0 || languages[1]).map(slot =>
             <EditorPane key={slot} session={sessions[slot]} id={entryId} viewRef={views[slot]} language={languages[slot]}
               mode={mode} uiLocale={language} shortcuts={shortcuts} choices={choices} active={active === slot} onActivate={() => setActive(slot)}
-              checkPunctuation={checkPunctuation}
+              checkPunctuation={diagnosticSettings.fullWidth}
               onWarnings={(body, warnings) => liveProblems[slot].update(languages[slot], entryId, body, warnings)}
               onChange={changed} onSelection={(editor, mounted) => editorSelection(slot, editor, mounted)} headers={headers[slot]}
               activePage={active === slot ? shownPage : -1} onPage={page => goToPage(slot, page)}
@@ -1279,7 +1299,7 @@ function App() {
       settings={diagnosticSettings} translations={translations} coverage={fontCoverage?.projectId === project?.id ? fontCoverage?.lookup : undefined}
       openFontGenerator={project && window.editor.fontSources ? () => setFontGeneratorOpen(true) : undefined}
       busy={busy || saving} navigate={(finding, fix, definition) => void openProblem(finding, fix, definition)}
-      message={<span role="status" className={error ? 'status-error' : ''} title={diagnostic(message)}>{diagnostic(message) || filename || t('Local workspace')}</span>}
+      message={<span role="status" className={notice?.error ? 'status-error' : ''} title={message}>{message || filename || t('Local workspace')}</span>}
       unsaved={<span>{dirtyCount ? <><i className="dirty-dot" /> {dirtyCount === 1 ? t('1 unsaved file') : t('{count} unsaved files', {count: dirtyCount})}</> : t('No unsaved changes')}</span>} />
     {entryMenu && <EntryMenu x={entryMenu.x} y={entryMenu.y} count={entryMenu.ids.length}
       rename={entryMenu.ids.length === 1 ? () => beginRename(entryMenu.id) : undefined} remove={() => requestDeletion(entryMenu)}
@@ -1294,26 +1314,7 @@ function App() {
     {definitionView && <ReadOnlyDefinition {...definitionView} close={() => setDefinitionView(undefined)} />}
     {settingsOpen && <ProjectSettings paths={project?.paths} context={context} preferences={preferences} busy={busy}
       uiLocale={language} onLanguage={changeLanguage} languageError={languageError}
-      checkPunctuation={checkPunctuation} onCheckPunctuation={enabled => {
-        setCheckPunctuation(enabled);
-        try {localStorage.setItem(punctuationPreference, enabled ? 'on' : 'off');}
-        catch {setSettingsError(t('Could not save the punctuation setting.'));}
-      }}
-      checkSpacing={checkSpacing} onCheckSpacing={enabled => {
-        setCheckSpacing(enabled);
-        try {localStorage.setItem(spacingPreference, enabled ? 'on' : 'off');}
-        catch {setSettingsError(t('Could not save the diagnostics setting.'));}
-      }}
-      checkGlyphs={checkGlyphs} onCheckGlyphs={enabled => {
-        setCheckGlyphs(enabled);
-        try {localStorage.setItem(glyphPreference, enabled ? 'on' : 'off');}
-        catch {setSettingsError(t('Could not save the diagnostics setting.'));}
-      }}
-      structural={structural} onStructural={(rule, enabled) => {
-        setStructural(previous => ({...previous, [rule]: enabled}));
-        try {localStorage.setItem(rule === 'commands' ? 'validate-commands' : 'check-duplicate-ids', enabled ? 'on' : 'off');}
-        catch {setSettingsError(t('Could not save the diagnostics setting.'));}
-      }}
+      diagnostics={diagnosticSettings} onDiagnostic={changeDiagnostic}
       translationLanguages={project?.languages ?? []} translations={translations} onTranslations={settings => {
         if (!translationKey) return;
         setTranslationChange({key: translationKey, settings});

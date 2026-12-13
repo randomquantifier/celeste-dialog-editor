@@ -1,6 +1,6 @@
 import type {FontCoverageLookup} from '../core/glyphs.ts';
 import {diagnostic, t} from './language.ts';
-import {useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore} from 'react';
+import {useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore} from 'react';
 import type {MouseEvent} from 'react';
 import {positionAtSource} from '../core/dialogue.ts';
 import type {Origin, PlaybackPosition, PreviewContext, Score} from '../core/dialogue.ts';
@@ -51,8 +51,6 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
   const [playback, setPlayback] = useState(emptyState);
   const clock = useRef(0);
   const handledPage = useRef<typeof requestedPage>(undefined);
-  const staticMode = useRef(false);
-  const speedRef = useRef(1);
   const active = ready?.project === project ? ready?.engine : undefined;
   const displayed = id && active && current?.engine === active ? current : undefined;
   const score = displayed && displayed.session === session && displayed.id === id &&
@@ -84,12 +82,19 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
     return () => {disposed = true; engine.cancelUpdate();};
   }, [project, onPortraits, onFontCoverage]);
 
+  // Sample controls when work runs. Rate changes must not reset the frame
+  // clock, and toggling static mode must not restart an in-flight compile.
+  const advanceClock = useEffectEvent((elapsed: number) => {
+    clock.current += Math.min(elapsed, 100) * speed;
+  });
+  const isStatic = useEffectEvent(() => showStatic);
+
   useEffect(() => {
     if (!active || showStatic || !id) return;
     let handle = 0;
     let last: number | undefined;
     function frame(now: number) {
-      if (last !== undefined) clock.current += Math.min(now - last, 100) * speedRef.current;
+      if (last !== undefined) advanceClock(now - last);
       active!.render(clock.current, now);
       const next = active!.state();
       if (playback.playing !== next.playing) setPlayback(next);
@@ -129,7 +134,7 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
           const next = await active.updateDialogue(parsed, id, context, isCurrent);
           if (!isCurrent() || !next) return;
           const page = sameEntry ? Math.min(before.page, next.pages.length - 1) : 0;
-          const full = staticMode.current || !sameEntry || before.finished;
+          const full = isStatic() || !sameEntry || before.finished;
           active.seek({page, time: full ? next.pages[page].end + 0.125 : before.time}, clock.current);
           if (sameEntry && !full && before.playing) active.play(clock.current);
           for (const note of comparison) next.diagnostics.add(note);
@@ -191,7 +196,6 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
   function toggleStatic() {
     const target = score?.pages[playback.page];
     if (!target) return;
-    staticMode.current = !showStatic;
     setShowStatic(!showStatic);
     move({page: playback.page, time: showStatic ? 0 : target.end + 0.125}, showStatic);
   }
@@ -228,9 +232,7 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
       <button className="icon-button accent-button" title={t(playback.playing ? 'Pause' : 'Play')} aria-label={t(playback.playing ? 'Pause' : 'Play')} disabled={!score} onClick={toggle}><Icon name={playback.playing ? 'pause' : 'play'} /></button>
       <button className="icon-button" title={t("Next")} aria-label={t("Next")} disabled={!score || playback.page + 1 >= score.pages.length} onClick={() => page(playback.page + 1)}><Icon name="next" /></button>
       <button className="button cursor-button" disabled={!score} onClick={fromCursor}><Icon name="cursor" /> {t("From cursor")}</button>
-      <select className="speed" aria-label={t("Playback speed")} value={speed} onChange={event => {
-        speedRef.current = Number(event.target.value); setSpeed(speedRef.current);
-      }}>
+      <select className="speed" aria-label={t("Playback speed")} value={speed} onChange={event => setSpeed(Number(event.target.value))}>
         {[0.5, 0.75, 1, 1.25, 1.5, 2].map(rate => <option key={rate} value={rate}>{rate}×</option>)}
       </select>
       <label className="static-control"><input type="checkbox" checked={showStatic} disabled={!score} onChange={toggleStatic} /> {t("Disable text animation")}</label>

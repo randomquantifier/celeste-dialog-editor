@@ -69,17 +69,14 @@ export function ReadOnlyDefinition({file, id, line, text, close}: {file: string;
   </dialog>;
 }
 
-export function ProjectSettings({paths, preferences, context, busy, error, dependencyWarnings, discoveryLog, appearance, onAppearance, appearanceError, uiScale, onUiScale, scaleError, uiLocale, onLanguage, languageError, checkPunctuation, onCheckPunctuation, checkSpacing, onCheckSpacing, checkGlyphs, onCheckGlyphs, structural, onStructural, translationLanguages, translations, onTranslations, visualDiagnostics, onClose, onApply}: {
+export function ProjectSettings({paths, preferences, context, busy, error, dependencyWarnings, discoveryLog, appearance, onAppearance, appearanceError, uiScale, onUiScale, scaleError, uiLocale, onLanguage, languageError, diagnostics, onDiagnostic, translationLanguages, translations, onTranslations, visualDiagnostics, onClose, onApply}: {
   paths?: ProjectPaths; preferences: Preferences; context: PreviewContext; busy: boolean; error: string;
   dependencyWarnings?: string[]; discoveryLog?: string[];
   appearance: Appearance; onAppearance: (value: Appearance) => void; appearanceError: string;
   uiScale: UiScale; onUiScale: (scale: UiScale) => void; scaleError: string;
   uiLocale: UiLanguage; onLanguage: (language: UiLanguage) => void; languageError: string;
-  checkPunctuation: boolean; onCheckPunctuation: (enabled: boolean) => void;
-  checkSpacing: boolean; onCheckSpacing: (enabled: boolean) => void;
-  checkGlyphs: boolean; onCheckGlyphs: (enabled: boolean) => void;
-  structural: Pick<DiagnosticSettings, 'commands' | 'duplicates'>;
-  onStructural: (rule: 'commands' | 'duplicates', enabled: boolean) => void;
+  diagnostics: DiagnosticSettings;
+  onDiagnostic: (rule: keyof DiagnosticSettings, enabled: boolean) => void;
   translationLanguages: readonly string[];
   translations: TranslationSettings;
   onTranslations: (settings: TranslationSettings) => void;
@@ -136,16 +133,16 @@ export function ProjectSettings({paths, preferences, context, busy, error, depen
           </select>
         </label>
         {languageError && <div className="error-box" role="alert">{t(languageError)}</div>}
-        <label><span><input type="checkbox" checked={checkPunctuation}
-          onChange={event => onCheckPunctuation(event.target.checked)} /> {t('Warn about full-width punctuation in English dialogue')}</span></label>
-        <label><span><input type="checkbox" checked={checkSpacing}
-          onChange={event => onCheckSpacing(event.target.checked)} /> {t('Warn about ASCII punctuation spacing in English dialogue')}</span></label>
-        <label><span><input type="checkbox" checked={checkGlyphs}
-          onChange={event => onCheckGlyphs(event.target.checked)} /> {t('Warn about missing bitmap font glyphs')}</span></label>
-        <label><span><input type="checkbox" checked={structural.commands}
-          onChange={event => onStructural('commands', event.target.checked)} /> {t('Validate known vanilla dialogue commands')}</span></label>
-        <label><span><input type="checkbox" checked={structural.duplicates}
-          onChange={event => onStructural('duplicates', event.target.checked)} /> {t('Check for duplicate dialogue IDs')}</span></label>
+        <label><span><input type="checkbox" checked={diagnostics.fullWidth}
+          onChange={event => onDiagnostic('fullWidth', event.target.checked)} /> {t('Warn about full-width punctuation in English dialogue')}</span></label>
+        <label><span><input type="checkbox" checked={diagnostics.spacing}
+          onChange={event => onDiagnostic('spacing', event.target.checked)} /> {t('Warn about ASCII punctuation spacing in English dialogue')}</span></label>
+        <label><span><input type="checkbox" checked={diagnostics.glyphs}
+          onChange={event => onDiagnostic('glyphs', event.target.checked)} /> {t('Warn about missing bitmap font glyphs')}</span></label>
+        <label><span><input type="checkbox" checked={diagnostics.commands}
+          onChange={event => onDiagnostic('commands', event.target.checked)} /> {t('Validate known vanilla dialogue commands')}</span></label>
+        <label><span><input type="checkbox" checked={diagnostics.duplicates}
+          onChange={event => onDiagnostic('duplicates', event.target.checked)} /> {t('Check for duplicate dialogue IDs')}</span></label>
         {paths && <fieldset>
           <legend>{t('Missing translations')}</legend>
           <label><span><input type="checkbox" checked={translations.enabled} disabled={translationLanguages.length < 2}

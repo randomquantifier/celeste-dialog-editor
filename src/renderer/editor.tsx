@@ -177,8 +177,6 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
         effect, value ?? selectedValue);
     },
   });
-  const initial = useRef({mode, shortcuts, lint});
-  initial.current = {mode, shortcuts, lint};
   const contentLabels = () => EditorView.contentAttributes.of({'aria-label': t('Dialogue source'), spellcheck: 'false'});
   function bindings(map: Shortcuts) {
     return Prec.high(keymap.of(effects.flatMap(effect => {
@@ -195,11 +193,13 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
     if (!cache) {cache = new Map(); histories.set(session, cache);}
     const document = session.projection(id).text;
     const previous = cache.get(id.toLowerCase());
+    // Mount with the current settings. Later changes reconfigure the same view
+    // through compartments so selection and undo history survive.
     const options = {extensions: [...extensions,
       languageAttributes.current.of(contentLabels()),
-      presentation.current.of(initial.current.mode === 'visual' ? visual.current! : [lineNumbers(), highlighting]),
-      shortcutKeys.current.of(bindings(initial.current.shortcuts)),
-      punctuation.current.of(initial.current.lint),
+      presentation.current.of(mode === 'visual' ? visual.current! : [lineNumbers(), highlighting]),
+      shortcutKeys.current.of(bindings(shortcuts)),
+      punctuation.current.of(lint),
       EditorView.updateListener.of(update => {
         if (update.state.field(warningField, false) !== update.startState.field(warningField, false)) showWarningCount(update.state);
         latest.current.onDiagnosticUpdate?.(update);

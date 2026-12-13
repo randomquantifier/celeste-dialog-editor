@@ -21,15 +21,17 @@ export type PortraitLibrary = {
   entries: ReturnType<ReturnType<typeof createPreview>['portraitCatalog']>;
   thumbnail: ReturnType<typeof createPreview>['portraitThumbnail'];
 };
-type Picker = 'portrait' | 'color' | 'speed' | 'wait' | 'anchor' | 'reference';
+type Picker = 'portrait' | 'speed' | 'wait' | 'anchor' | 'reference';
+type ColorTarget = {view: EditorView; state: EditorView['state']; original: string; initial: string};
 
 export function AuthorToolbar({view, mode, setMode, choices, setChoices, shortcuts, portraitLibrary, references, updates}: {
   view: EditorView | null; mode: 'source' | 'visual'; setMode: (mode: 'source' | 'visual') => void;
   choices: FormatChoices; setChoices: (choices: FormatChoices) => void; shortcuts: Shortcuts;
   portraitLibrary?: PortraitLibrary; references?: ReferenceLibrary; updates: EventTarget;
 }) {
-  const [picker, setPicker] = useState<Picker>();
-  const [colorTarget, setColorTarget] = useState<{view: EditorView; state: EditorView['state']; original: string; initial: string}>();
+  // Only the color dialog captures a specific document and selection.
+  const [picker, setPicker] = useState<Picker | ColorTarget>();
+  const colorTarget = typeof picker === 'object' ? picker : undefined;
   const [, refresh] = useState(0);
   useEffect(() => {
     const update = () => refresh(count => count + 1);
@@ -46,7 +48,6 @@ export function AuthorToolbar({view, mode, setMode, choices, setChoices, shortcu
   function insert(source: string) {if (view) insertCommand(view, source);}
   function closePicker() {
     const target = colorTarget?.view ?? view;
-    setColorTarget(undefined);
     setPicker(undefined);
     requestAnimationFrame(() => {if (target?.dom.isConnected) target.focus();});
   }
@@ -96,8 +97,7 @@ export function AuthorToolbar({view, mode, setMode, choices, setChoices, shortcu
           <button className="button small" disabled={!view} aria-pressed={Boolean(style?.color.length)} title={hint('color')} onClick={() => {
             if (!view) return;
             const original = style?.color.at(-1) ?? '';
-            setColorTarget({view, state: view.state, original, initial: original || choices.color});
-            setPicker('color');
+            setPicker({view, state: view.state, original, initial: original || choices.color});
           }}>
             <i className="color-swatch" style={{background: style?.color.at(-1) ?? choices.color}} /> {t("Color")}
           </button>
@@ -119,15 +119,15 @@ export function AuthorToolbar({view, mode, setMode, choices, setChoices, shortcu
       </div>
     </div>
     {picker === 'reference' ? <ReferencePicker library={references} close={closePicker} apply={value => apply('reference', value)} />
-      : picker === 'color' && colorTarget ? <ColorPicker title={t('Text color')} initial={colorTarget.initial} original={colorTarget.original}
+      : colorTarget ? <ColorPicker title={t('Text color')} initial={colorTarget.initial} original={colorTarget.original}
         previewText={colorTarget.state.sliceDoc(colorTarget.state.selection.main.from, Math.min(colorTarget.state.selection.main.to, colorTarget.state.selection.main.from + 140))}
         apply={applyColor} clear={() => applyColor('')} close={closePicker} />
-      : picker && picker !== 'color' && <CommandPicker key={picker} picker={picker} library={portraitLibrary}
+      : typeof picker === 'string' && <CommandPicker key={picker} picker={picker} library={portraitLibrary}
         initial={picker === 'speed' ? style?.speed || choices.speed : ''} close={closePicker} apply={value => apply(picker, value)} />}
   </div>;
 }
 
-const labels: Record<Exclude<Picker, 'reference' | 'color'>, string> = {portrait: 'Portrait', speed: 'Text speed', wait: 'Wait', anchor: 'Anchor'};
+const labels: Record<Exclude<Picker, 'reference'>, string> = {portrait: 'Portrait', speed: 'Text speed', wait: 'Wait', anchor: 'Anchor'};
 
 export function PortraitFields({library, portrait, setPortrait, compact = false}: {
   library?: PortraitLibrary; portrait: Properties; setPortrait: (value: Properties) => void; compact?: boolean;
@@ -177,7 +177,7 @@ export function AnchorField({value, onChange}: {value: string; onChange: (value:
 }
 
 function CommandPicker({picker, library, initial, close, apply}: {
-  picker: Exclude<Picker, 'reference' | 'color'>; library?: PortraitLibrary; initial: string;
+  picker: Exclude<Picker, 'reference'>; library?: PortraitLibrary; initial: string;
   close: () => void; apply: (value: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);

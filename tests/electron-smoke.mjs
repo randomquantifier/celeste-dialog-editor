@@ -1378,15 +1378,19 @@ try {
     await click('Add', '.new-entry button');
     await explorer.until(order('FIRST,FRESH,SECOND,SHARED'));
 
+    // Let the new entry finish opening before hit testing. Measure the drop
+    // row after drag start so a layout change cannot leave stale coordinates.
+    await explorer.until("document.querySelector('.preview canvas').dataset.previewEntry === 'FRESH'");
     await explorer.call('Input.setInterceptDrags', {enabled: true});
-    const [x, y, targetY] = await explorer.evaluate(`(() => {
+    const [x, y] = await explorer.evaluate(`(() => {
       const from = document.querySelector('[data-entry-id="FRESH"]').getBoundingClientRect();
-      const to = document.querySelector('[data-entry-id="SECOND"]').getBoundingClientRect();
-      return [from.left + 24, from.top + from.height / 2, to.bottom - 4];
+      return [from.left + 24, from.top + from.height / 2];
     })()`);
+    await explorer.call('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y, button: 'none'});
     await explorer.call('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button: 'left', clickCount: 1});
     await explorer.call('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y: y + 9, button: 'left', buttons: 1});
     const drag = await explorer.capturedDrag();
+    const targetY = await explorer.evaluate("document.querySelector('[data-entry-id=SECOND]').getBoundingClientRect().bottom - 4");
     for (const type of ['dragEnter', 'dragOver']) await explorer.call('Input.dispatchDragEvent', {type, x, y: targetY, data: drag});
     await explorer.until("document.querySelector('[data-entry-id=SECOND]').dataset.drop === 'after'");
     await explorer.call('Input.dispatchDragEvent', {type: 'drop', x, y: targetY, data: drag});
