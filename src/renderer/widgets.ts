@@ -1,11 +1,10 @@
 import type {PageBoundary, Origin, Score, SourcePosition} from '../core/dialogue.ts';
 import {commands} from './format.ts';
-import type {Command, Effect} from './format.ts';
+import type {Command} from './format.ts';
 
 export type Span = {from: number; to: number};
 export type Change = Span & {insert: string};
 export type PageHeader = {page: number; at: number; kind: 'start' | PageBoundary['kind']; referenced: boolean};
-export type EffectRange = {effect: Effect; value: string | boolean; opening: Command; closing?: Command; body: Span};
 export type VisualEdit = Command & {kind: 'command'};
 type Projection = {from: number; to: number; editorOffset(offset: number): number};
 
@@ -62,41 +61,6 @@ export function moveWidget(source: string, command: Span, target: number) {
   const left = to < command.from;
   return {changes: left ? [insert, remove] : [remove, insert], from: left ? to : to - raw.length,
     to: (left ? to : to - raw.length) + raw.length};
-}
-
-export function effectRanges(source: string): EffectRange[] {
-  const ranges: EffectRange[] = [];
-  const open = new Map<Effect, Command[]>();
-  function close(effect: Effect, opening: Command, end: number, closing?: Command) {
-    ranges.push({effect, opening, closing, value: opening.format!.value, body: {from: opening.to, to: end}});
-  }
-  for (const token of commands(source)) {
-    if (!token.format) continue;
-    const {effect, value} = token.format;
-    const stack = open.get(effect) ?? [];
-    if (effect === 'color') {
-      if (value) stack.push(token);
-      else {
-        const opening = stack.pop();
-        if (opening) close(effect, opening, token.from, token);
-      }
-    } else {
-      const opening = stack.pop();
-      if (opening) close(effect, opening, token.from, value ? undefined : token);
-      if (value) stack.push(token);
-    }
-    open.set(effect, stack);
-  }
-  for (const [effect, stack] of open) for (const opening of stack) close(effect, opening, source.length);
-  return ranges.sort((a, b) => a.opening.from - b.opening.from);
-}
-
-export function editEffect(range: EffectRange, value?: string): Change[] {
-  if (!value) return [{from: range.opening.from, to: range.opening.to, insert: ''},
-    ...(range.closing ? [{from: range.closing.from, to: range.closing.to, insert: ''}] : [])];
-  const tag = range.effect === 'color' && /^#[a-f\d]{6}$/i.test(value) ? '{# ' + value.slice(1) + '}'
-    : range.effect === 'speed' && Number.isFinite(Number(value)) && Number(value) > 0 ? '{>> ' + Number(value) + '}' : undefined;
-  return tag ? [{from: range.opening.from, to: range.opening.to, insert: tag}] : [];
 }
 
 export const anchorPositions = ['top', 'middle', 'bottom'] as const;

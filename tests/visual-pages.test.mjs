@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {compile, readFont, readLanguage, positionAtSource, originAtGlyph, selectFont} from '../src/core/dialogue.ts';
 import {LanguageSession} from '../src/renderer/session.ts';
-import {commandSource, editEffect, effectRanges, moveWidget, pageHeaders, visualPageAtSelection, widgetDropTarget, widgetProperties} from '../src/renderer/widgets.ts';
+import {commandSource, moveWidget, pageHeaders, visualPageAtSelection, widgetDropTarget, widgetProperties} from '../src/renderer/widgets.ts';
 import {commands, planFormat, validatedShortcuts, migrateShortcuts} from '../src/renderer/format.ts';
 
 import {textRuns} from '../src/renderer/runs.ts';
@@ -148,15 +148,20 @@ test('property edits preserve recognized portrait options and trigger labels', (
   assert.equal(commandSource({kind:'wait', value:'Infinity'}), undefined);
 });
 
-test('range marker editing removes only its own tags and keeps crossing and nested effects', () => {
+test('Visual formatting edits speed across effects and clears a nested color without changing adjacent runs', () => {
   const source = '{~}a{>> 2}b{#red}c{#blue}d{#}e{/~}f{/>>}g{#}';
-  const ranges = effectRanges(source);
-  const speed = ranges.find(range => range.effect === 'speed');
-  assert.equal(source.slice(speed.body.from, speed.body.to), 'b{#red}c{#blue}d{#}e{/~}f');
-  assert.equal(apply(source, editEffect(speed, '0.5')), source.replace('{>> 2}', '{>> 0.5}'));
-  assert.equal(apply(source, editEffect(speed)), source.replace('{>> 2}', '').replace('{/>>}', ''));
-  const blue = ranges.find(range => range.value === '#0000ff');
-  assert.equal(apply(source, editEffect(blue)), source.replace('{#blue}d{#}', 'd'));
+  const from = source.indexOf('b{');
+  const to = source.indexOf('f{') + 1;
+  const changeSpeed = value => apply(source, planFormat(source, from, to, 'speed', value, false).changes);
+  // The live formatter writes the equivalent {>>} reset.
+  assert.equal(changeSpeed('0.5'), source.replace('{>> 2}', '{>> 0.5}').replace('{/>>}', '{>>}'));
+  assert.equal(changeSpeed(''), source.replace('{>> 2}', '').replace('{/>>}', ''));
+
+  const blue = textRuns(source).find(run => run.attributes.color === '#0000ff');
+  const recolor = value => apply(source, planFormat(source, blue.from, blue.to, 'color', value, false).changes);
+  // Restoring the outer color removes the nested tags. Clearing color leaves only d unstyled by color.
+  assert.equal(recolor('#ff0000'), source.replace('{#blue}d{#}', 'd'));
+  assert.equal(recolor(''), source.replace('{#blue}d{#}', '{#}d{# ff0000}'));
 });
 
 test('old DevTools binding migrates and both platform aliases participate in conflict checks', () => {
