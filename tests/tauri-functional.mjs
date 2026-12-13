@@ -26,8 +26,10 @@ const french = 'FIRST=Bonjour, ami.\r\nDUP=Identifiant commun\r\nBLANK=\r\nSAME=
 const expected = original.replace('Hello，friend！{break}Again？', 'Hello, friend!{break}Again?');
 const encode = text => Buffer.concat([Buffer.from([255, 254]), Buffer.from(text.replace(/^\uFEFF/, ''), 'utf16le')]);
 
-async function run(root, phase = 'project') {
+async function run(root, phase = 'project', exit) {
   const env = {...process.env, CELESTE_FUNCTIONAL_TEST_ROOT: root};
+  if (exit) env.CELESTE_TEST_EXIT = exit;
+  else delete env.CELESTE_TEST_EXIT;
   delete env.CELESTE_FUNCTIONAL_TEST_RESTART;
   delete env.CELESTE_FUNCTIONAL_TEST_EMPTY;
   delete env.CELESTE_FUNCTIONAL_TEST_FONTS;
@@ -52,6 +54,17 @@ async function run(root, phase = 'project') {
   try {
     const status = await closed;
     if (launchError) throw launchError;
+    if (exit) {
+      assert.equal(status.code, 0, exit + '\n' + output);
+      const clean = exit.endsWith('-clean');
+      assert.equal(output.includes('exit sheet visible'), !clean, exit + '\n' + output);
+      if (clean || exit.endsWith('-discard')) {
+        assert.match(output, clean ? /exit check false/ : /exit check true/);
+        assert.doesNotMatch(output, /CELESTE_FUNCTIONAL_RESULT/);
+        console.log('PASS packaged Tauri WKWebView — ' + exit + ' terminated normally');
+        return;
+      }
+    }
     const result = /^CELESTE_FUNCTIONAL_RESULT (.+)$/m.exec(output);
     assert.ok(result, 'Tauri functional probe did not report: ' + JSON.stringify(status) + '\n' + output);
     const report = JSON.parse(result[1]);
@@ -128,6 +141,11 @@ await withTestDirectory('celeste-tauri-functional-', async directory => {
       await writeFile(prefs, JSON.stringify({recent: [], context: {}, uiLanguage: 'en'}));
       await run(root, 'empty');
       await writeFile(prefs, JSON.stringify({recent: [{content, mod}], context: {}, uiLanguage: 'en'}));
+      for (const scenario of ['quit-immediate', 'quit-delayed', 'quit-held', 'quit-failed', 'quit-unknown',
+        'close-held', 'exit-immediate', 'quit-discard', 'close-clean', 'quit-clean']) {
+        await run(root, 'project', scenario);
+        assert.deepEqual(await readFile(join(mod, 'Dialog/English.txt')), encode(original));
+      }
       await run(root);
       assert.deepEqual(await readFile(join(mod, 'Dialog/English.txt')), encode(expected));
       assert.equal(await readFile(join(mod, 'Dialog/French.txt'), 'utf8'), french);

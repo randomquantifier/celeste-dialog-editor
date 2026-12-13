@@ -510,6 +510,10 @@
     }
     await until(() => $('.preview canvas')?.dataset.previewEntry === 'FIRST', 'First entry did not render');
     check(!$('#problems-panel') && $('.problems-toggle'), 'Problems must start collapsed');
+    if (window.__celesteTestExit) {
+      await checkExit(window.__celesteTestExit, view, nativeKey, until, check);
+      return;
+    }
     if (window.__celesteTestRestart) {
       check(document.documentElement.lang === 'zh-CN', 'Disposable locale preference did not persist');
       check(view().state.doc.toString() === '[MADELINE left normal]Hello, friend!{break}Again?',
@@ -534,6 +538,62 @@
     try { await window.editor.openProject({...recent, mod: recent.mod + '/..'}, {}); }
     catch (error) { escapeError = error.message; }
     check(escapeError.includes('only opens its generated project'), 'Native test build admitted an out-of-fixture project');
+    // An edit made while the directory picker is pending still requires discard consent.
+    {
+      const bridge = window.editor;
+      const {pickDirectory, confirmDiscard, openProject} = bridge;
+      let finishPick, attempted = false, prompted = false;
+      try {
+        bridge.pickDirectory = () => new Promise(resolve => {finishPick = resolve;});
+        bridge.confirmDiscard = async () => {prompted = true; return false;};
+        bridge.openProject = async () => {attempted = true; throw new Error('Unexpected project replacement');};
+        action('open');
+        await until(() => finishPick, 'Wait for picker');
+        view().dispatch({changes: {from: 0, insert: '!'}});
+        await until(() => $('.statusbar').textContent.includes('1 unsaved file'), 'Edit during picker');
+        finishPick(recent.mod + '-other');
+        await until(() => !$('.toolbar-actions select').disabled, 'Picker settles');
+        check(prompted && !attempted && view().state.doc.toString().startsWith('!'), 'Opening another project must protect edits made during the picker');
+        view().dispatch({changes: {from: 0, to: 1}});
+
+        // Simulate a slow project open, using only the permitted fixture for native I/O.
+        let finishOpen;
+        bridge.pickDirectory = async () => recent.mod + '-other';
+        bridge.openProject = (paths, context) => paths.mod === recent.mod ? openProject(paths, context)
+          : new Promise(resolve => {finishOpen = () => resolve(openProject(recent, context));});
+        action('open');
+        await until(() => finishOpen, 'Wait for project discovery');
+        view().dispatch({changes: {from: 0, insert: '!'}});
+        finishOpen();
+        await until(() => !$('.toolbar-actions select').disabled && view(), 'Finish project discovery');
+        check(view().state.doc.toString().startsWith('!'), 'Project discovery must preserve newer edits');
+        view().dispatch({changes: {from: 0, to: 1}});
+      } finally {
+        Object.assign(bridge, {pickDirectory, confirmDiscard, openProject});
+      }
+    }
+    // Both panes can request the same unloaded language before either read completes.
+    {
+      const [first, second] = document.querySelectorAll('.toolbar-actions select');
+      const read = window.editor.readLanguage;
+      let release;
+      window.editor.readLanguage = (...args) => new Promise(resolve => {
+        release = async () => resolve(await read(...args));
+      });
+      select(second, 'French.txt');
+      await until(() => release, 'Hold second language read');
+      window.editor.readLanguage = read;
+      select(first, 'French.txt');
+      await until(() => view()?.state.doc.toString() === 'Bonjour, ami.', 'First pane loads French');
+      view().dispatch({changes: {from: 0, insert: '!'}});
+      await until(() => $('.save-button:enabled'), 'French draft created');
+      await release();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      check(view()?.state.doc.toString() === '!Bonjour, ami.', 'Late second-pane read must not replace the French draft or steal focus');
+      view().dispatch({changes: {from: 0, to: 1}});
+      select(first, 'English.txt');
+      await until(() => view()?.state.doc.toString().includes('Hello，friend'), 'Restore English');
+    }
     await until(() => document.querySelectorAll('.punctuation-warning').length === 3, 'Live punctuation decorations');
     $('.problems-toggle').click();
     await until(() => count() === 3, 'Current Entry warnings');
@@ -708,6 +768,70 @@
     const deleteButton = name => [...document.querySelectorAll('.delete-entries button')].find(button => button.textContent === name);
     const newIdField = () => $('.new-entry input');
     const dirty = () => $('.statusbar').textContent.includes('1 unsaved file');
+    async function checkRecovery(renamed, originalId) {
+      const bridge = window.editor;
+      const confirm = bridge.confirmDiscard;
+      const save = bridge.saveLanguage;
+      const busy = () => $('.toolbar-actions select').disabled;
+      const editor = view();
+      check(editor.state.doc.length === 0, 'Recovery fixture must be an empty saved ID');
+      try {
+        bridge.readLanguage = async () => {throw new Error('Fixture read failure');};
+        action('reload');
+        await until(() => $('.statusbar').textContent.includes('Fixture read failure') && !busy(), 'Failed reload settles');
+        check(view() === editor && !dirty(), 'Failed reload keeps the saved entry');
+        action('undo');
+        await until(() => row(originalId) && dirty(), 'Undo rename after failed reload');
+        action('redo');
+        await until(() => row(renamed) && !dirty(), 'Redo rename after failed reload');
+
+        let release;
+        bridge.readLanguage = (...args) => new Promise(resolve => {
+          release = () => resolve(readLanguage(...args));
+        });
+        action('reload');
+        await until(() => release && busy(), 'Pause reload before replacing the session');
+        view().dispatch({changes: {from: 0, insert: 'draft'}});
+        await until(dirty, 'Editing remains possible during reload');
+        release();
+        await until(() => !busy(), 'Finish delayed reload');
+        check(view().state.doc.toString() === 'draft' && dirty(), 'Reload preserves a newer edit');
+        await until(() => dirty() && window.hasUnsavedChanges(), 'Exit check sees the draft');
+        let cancelled = false;
+        bridge.confirmDiscard = async () => {cancelled = true; return false;};
+        bridge.readLanguage = readLanguage;
+        action('reload');
+        await until(() => cancelled && !busy(), 'Cancel reload');
+        check(view().state.doc.toString() === 'draft' && dirty(), 'Cancelled reload keeps draft');
+
+        bridge.saveLanguage = async () => {throw new Error('Fixture write failure');};
+        action('save-all');
+        await until(() => $('.statusbar').textContent.includes('Fixture write failure') && $('.save-button:enabled'),
+          'Failed Save All makes the dirty file retryable');
+        check(view().state.doc.toString() === 'draft' && window.hasUnsavedChanges(), 'Failed save preserves the draft');
+
+        // Hold the replacement resources after native project publication, then return to saved text.
+        release = undefined;
+        const gate = new Promise(resolve => {release = resolve;});
+        let refreshing = false;
+        bridge.readLanguage = async (...args) => {
+          refreshing = true;
+          await gate;
+          return readLanguage(...args);
+        };
+        action('refresh');
+        await until(() => refreshing && busy(), 'Hold resource refresh');
+        view().dispatch({changes: {from: 0, to: 5}});
+        await until(() => !dirty(), 'Return to saved text during refresh');
+        release();
+        await until(() => !busy(), 'Finish resource refresh');
+        await until(() => window.hasUnsavedChanges() === false, 'Exit check sees clean document after refresh');
+      } finally {
+        bridge.readLanguage = readLanguage;
+        bridge.confirmDiscard = confirm;
+        bridge.saveLanguage = save;
+      }
+    }
     const typeId = value => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(newIdField(), value);
       newIdField().dispatchEvent(new Event('input', {bubbles: true}));
@@ -762,10 +886,18 @@
     await until(() => row(renamed) && !row(generated), 'Rename to another digit-leading ID');
     nativeKey('save');
     await until(() => !dirty(), 'Save the renamed fixture entry');
+    await checkRecovery(renamed, generated);
+    // Refresh remounts Problems. Restore the scope used by the deletion checks.
+    select(scopeFilter(), 'mod');
+    await until(() => scopeFilter().value === 'mod', 'Restore entire mod scan after refresh');
     let reopened = false;
     window.editor.readLanguage = async (...args) => {
       const file = await readLanguage(...args);
-      reopened = new TextDecoder('utf-16le').decode(file.bytes).includes(renamed + '=');
+      // The concurrent mod scan also reads unopened languages.
+      if (args[1] === 'English.txt') {
+        readProject = args[0];
+        reopened = new TextDecoder('utf-16le').decode(file.bytes).includes(renamed + '=');
+      }
       return file;
     };
     nativeKey('reload');

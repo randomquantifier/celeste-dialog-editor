@@ -26,7 +26,6 @@ fn main() {
         "read_asset",
         "save_language",
         "set_preferences",
-        "set_dirty",
         "confirm_discard",
         "sync_file_menu",
     ];

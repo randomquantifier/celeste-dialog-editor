@@ -50,7 +50,7 @@ import {EntryProblems} from './diagnostics.ts';
 import {version} from '../../package.json';
 import './styles.css';
 
-declare global { interface Window {editor: EditorBridge} }
+declare global { interface Window {editor: EditorBridge; hasUnsavedChanges?: () => boolean} }
 
 type Slot = 0 | 1;
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
@@ -283,7 +283,16 @@ function App() {
     setMessage(text);
     setError(problem);
   }
+  // Tauri asks at exit. Read the documents directly, including inactive languages.
+  useLayoutEffect(() => {
+    window.hasUnsavedChanges = () => [...sessionMap.current.values()].some(item => item.dirty)
+      || !!firstView.current?.compositionStarted || !!secondView.current?.compositionStarted;
+    return () => {delete window.hasUnsavedChanges;};
+  }, []);
+
+  // Electron's development bridge still uses change notifications.
   function syncDirty() {
+    if (!window.editor.setDirty) return;
     const dirty = [...sessionMap.current.values()].some(item => item.dirty);
     if (dirty === dirtySent.current) return;
     window.editor.setDirty(dirty);
@@ -319,7 +328,7 @@ function App() {
     if (index >= 0) explorer.scrollTo(index);
   }, [entryId, primaryIds, secondaryIds]);
 
-  async function chooseLanguage(next: ProjectInfo, file: string, slot: Slot, force = false) {
+  async function chooseLanguage(next: ProjectInfo, file: string, slot: Slot, reloadSnapshot?: DialogueDocument) {
     cancelRename();
     const request = ++languageRequest.current[slot];
     if (!file && slot === 1) {
@@ -329,14 +338,22 @@ function App() {
       setEntryId(current => preferredId(primary?.entryIds() ?? [], current));
       return;
     }
-    let selected = force ? undefined : sessionMap.current.get(file);
+    let selected = reloadSnapshot ? undefined : sessionMap.current.get(file);
     if (!selected) {
       try {
         status('Opening ' + file + '…');
-        const loaded = new LanguageSession(await window.editor.readLanguage(next.id, file));
+        const files = await window.editor.readLanguage(next.id, file);
         if (request !== languageRequest.current[slot] || activeProject.current !== next.id) return;
-        selected = loaded;
-        sessionMap.current.set(file, loaded);
+        const current = sessionMap.current.get(file);
+        // The other pane may have loaded this file and started editing it during the read.
+        if (!reloadSnapshot && current) return;
+        if (reloadSnapshot && (current?.document !== reloadSnapshot || views[slot].current?.compositionStarted)) {
+          status('Reload cancelled because editing continued. Your edits are still open.');
+          return;
+        }
+        selected = new LanguageSession(files);
+        sessionMap.current.set(file, selected);
+        if (reloadSnapshot) explorerHistory.current = {undo: [], redo: []};
       } catch (error) {
         if (request === languageRequest.current[slot]) status(cleanError(error), true);
         return;
@@ -347,7 +364,7 @@ function App() {
       : previous[0] === file ? previous : [previous[0], file]);
     const single = !languages[1] && slot === 0;
     setEntryId(current => single || !current ? preferredId(ids, current) : current);
-    if (!force) setActive(slot);
+    if (!reloadSnapshot) setActive(slot);
     setFilter('');
     setAdding(false);
     syncDirty();
@@ -356,22 +373,39 @@ function App() {
   }
 
   async function activate(paths: ProjectPaths, nextContext: PreviewContext, keepDrafts = false, success = '') {
+    // Consent covers only the drafts present when the discard prompt was shown.
+    const discard = new Set<DialogueDocument>();
+    if (project && !keepDrafts) {
+      for (const item of sessionMap.current.values()) if (item.dirty) discard.add(item.document);
+      if (discard.size && !(await window.editor.confirmDiscard())) return false;
+    }
     cancelRename();
     const before = performance.now();
     const next = await window.editor.openProject(paths, nextContext);
     recordTiming('project IPC', performance.now() - before);
+    dirtySent.current = false; // Electron resets its mirror on every successful open.
+    if (project && !keepDrafts && ([...sessionMap.current.values()].some(item => item.dirty && !discard.has(item.document)) ||
+        views.some(view => view.current?.compositionStarted))) {
+      // The backend already switched. Reopen the original project with its drafts before allowing saves.
+      syncDirty();
+      try {
+        await activate(project.paths, context, true, 'Project switch cancelled because editing continued.');
+      } catch (error) {
+        status('Your drafts are still open. Refresh resources before saving. · ' + cleanError(error), true);
+      }
+      return false;
+    }
     clearDrag();
     focusEntry('');
     activeProject.current = next.id;
-    dirtySent.current = false;
     languageRequest.current = languageRequest.current.map(request => request + 1);
     if (keepDrafts) {
+      syncDirty();
       const refreshed = await Promise.allSettled([...sessionMap.current].map(async ([file, session]) => {
         const resources = await window.editor.readLanguage(next.id, file);
         if (activeProject.current === next.id) session.replaceResources(resources);
       }));
-      if (activeProject.current !== next.id) return;
-      syncDirty();
+      if (activeProject.current !== next.id) return false;
       setProject(next);
       setLayouts([]);
       setPageRequest(undefined);
@@ -380,7 +414,7 @@ function App() {
       setPreferences(await window.editor.preferences());
       const partial = refreshed.some(result => result.status === 'rejected');
       status(partial ? [success, 'Some dialogue resources could not be refreshed.'].filter(Boolean).join(' · ') : success, partial);
-      return;
+      return true;
     }
     sessionMap.current = new Map();
     explorerHistory.current = {undo: [], redo: []};
@@ -397,6 +431,7 @@ function App() {
     setPreferences(await window.editor.preferences());
     const file = next.languages.find(name => name.toLowerCase() === 'english.txt') ?? next.languages[0];
     if (file) await chooseLanguage(next, file, 0);
+    return true;
   }
 
   useEffect(() => {
@@ -443,9 +478,7 @@ function App() {
       }
       const sameProject = project?.paths.content === paths.content && project.paths.mod === paths.mod;
       if (sameProject && JSON.stringify(project.paths.extras ?? []) === JSON.stringify(paths.extras ?? [])) return;
-      if (!sameProject && dirtyCount && !(await window.editor.confirmDiscard())) return;
-      await activate(paths, context, sameProject);
-      setSettingsOpen(false);
+      if (await activate(paths, context, sameProject)) setSettingsOpen(false);
     } catch (error) {status(cleanError(error), true);}
     finally {
       opening.current = false;
@@ -481,8 +514,7 @@ function App() {
       const keys = validatedShortcuts(proposed);
       const sameProject = project?.paths.content === paths.content && project.paths.mod === paths.mod;
       if (paths.mod && (!sameProject || JSON.stringify(project.paths.extras ?? []) !== JSON.stringify(paths.extras ?? []))) {
-        if (!sameProject && dirtyCount && !(await window.editor.confirmDiscard())) return;
-        await activate(paths, nextContext, sameProject);
+        if (!(await activate(paths, nextContext, sameProject))) return;
       }
       await window.editor.setContext(nextContext, keys, paths.content || undefined);
       setContext(nextContext);
@@ -519,9 +551,9 @@ function App() {
     if (!project || !session || saving || busy) return;
     setBusy(true);
     try {
+      const snapshot = session.document;
       if (session.dirty && !(await window.editor.confirmDiscard('file'))) return;
-      explorerHistory.current = {undo: [], redo: []};
-      await chooseLanguage(project, filename, active, true);
+      await chooseLanguage(project, filename, active, snapshot);
     } catch (error) {status(cleanError(error), true);}
     finally {setBusy(false);}
   }

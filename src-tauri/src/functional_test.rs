@@ -4,7 +4,11 @@ use std::path::{Path, PathBuf};
 use tauri::{utils::config::AppDirectoriesOverride, Context, Manager, WebviewWindow, Wry};
 
 const ID: &str = "io.github.randomquantifier.celeste-dialog-functional-test";
-const SCRIPT: &str = include_str!("../../tests/tauri/checks.js");
+const SCRIPT: &str = concat!(
+    include_str!("../../tests/tauri/exit.js"),
+    "\n",
+    include_str!("../../tests/tauri/checks.js")
+);
 
 pub fn configure(context: &mut Context<Wry>) {
     assert_eq!(
@@ -51,6 +55,7 @@ pub fn check_paths(preference_file: &Path, paths: &Paths) -> Result<()> {
 }
 
 pub fn script() -> String {
+    let exit = serde_json::json!(std::env::var("CELESTE_TEST_EXIT").ok());
     let restart = std::env::var_os("CELESTE_FUNCTIONAL_TEST_RESTART").is_some();
     let empty = std::env::var_os("CELESTE_FUNCTIONAL_TEST_EMPTY").is_some();
     let fonts = std::env::var_os("CELESTE_FUNCTIONAL_TEST_FONTS").is_some();
@@ -58,7 +63,7 @@ pub fn script() -> String {
     let font_sources = std::env::var_os("CELESTE_FUNCTIONAL_TEST_FONT_SOURCES").is_some();
     let font_generator = std::env::var_os("CELESTE_FUNCTIONAL_TEST_FONT_GENERATOR").is_some();
     format!(
-        "window.__celesteTestRestart = {restart}; window.__celesteTestEmpty = {empty}; window.__celesteTestFonts = {fonts}; window.__celesteTestFontLab = {font_lab}; window.__celesteTestFontSources = {font_sources}; window.__celesteTestFontGenerator = {font_generator};\n{SCRIPT}"
+        "window.__celesteTestExit = {exit}; window.__celesteTestRestart = {restart}; window.__celesteTestEmpty = {empty}; window.__celesteTestFonts = {fonts}; window.__celesteTestFontLab = {font_lab}; window.__celesteTestFontSources = {font_sources}; window.__celesteTestFontGenerator = {font_generator};\n{SCRIPT}"
     )
 }
 
@@ -71,8 +76,38 @@ pub fn collect(window: WebviewWindow) {
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_millis(100));
         let app = window.app_handle().clone();
+        #[cfg(target_os = "macos")]
+        if let Ok(scenario) = std::env::var("CELESTE_TEST_EXIT") {
+            let target = window.clone();
+            let _ = app.run_on_main_thread(move || {
+                let Ok(pointer) = target.ns_window() else {
+                    return;
+                };
+                // SAFETY: the live test window is accessed on the AppKit thread.
+                let parent = unsafe { &*pointer.cast::<objc2_app_kit::NSWindow>() };
+                if let Some(sheet) = parent.attachedSheet() {
+                    eprintln!("exit sheet visible");
+                    // NSAlert second button discards, third cancels.
+                    parent.endSheet_returnCode(
+                        &sheet,
+                        if scenario.ends_with("discard") {
+                            1001
+                        } else {
+                            1002
+                        },
+                    );
+                    let _ = target.eval("window.__exitSheet = true");
+                }
+            });
+        }
+        let confirming = app
+            .state::<std::sync::Mutex<crate::Editor>>()
+            .lock()
+            .unwrap()
+            .confirming;
+        let poll = format!("window.__exitPending = {confirming}; {POLL}");
         if window
-            .eval_with_callback(POLL, move |result| {
+            .eval_with_callback(poll, move |result| {
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&result) {
                     if value.is_object() {
                         println!("CELESTE_FUNCTIONAL_RESULT {value}");
@@ -80,6 +115,10 @@ pub fn collect(window: WebviewWindow) {
                     }
                     #[cfg(target_os = "macos")]
                     if let Some(request) = value.as_str() {
+                        if request == "exit" {
+                            app.exit(87); // Distinct from the runner's own success/failure codes.
+                            return;
+                        }
                         let menu_only = request.starts_with("menu:");
                         if let Some(key) =
                             NativeKey::parse(request.strip_prefix("menu:").unwrap_or(request))
@@ -87,6 +126,9 @@ pub fn collect(window: WebviewWindow) {
                             let request = request.to_owned();
                             if let Some(window) = app.get_webview_window("main") {
                                 let _ = app.run_on_main_thread(move || {
+                                    if request == "quit" {
+                                        let _ = window.eval("window.__editBeforeQuit?.(); delete window.__editBeforeQuit");
+                                    }
                                     match key.post(&window, menu_only) {
                                         Ok(true) => {}
                                         Ok(false) => {
@@ -127,6 +169,8 @@ impl NativeKey {
         use objc2_app_kit::NSEventModifierFlags as Modifiers;
         let cmd = Modifiers::Command;
         Some(match key {
+            "quit" => Self(12, "q", "q", cmd),
+            "close" => Self(13, "w", "w", cmd),
             "open" => Self(31, "o", "o", cmd),
             "new-id" => Self(17, "t", "t", cmd),
             "settings" => Self(43, ",", ",", cmd),

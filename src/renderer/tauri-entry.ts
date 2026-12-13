@@ -42,8 +42,6 @@ function normalizeBinaryResponse(value: unknown, label: string): ArrayBuffer {
   );
 }
 
-let generation: string | undefined;
-let dirtyUpdates = Promise.resolve();
 const bridge: EditorBridge = {
   fontSources: {
     listPresets: () => command('font_presets'),
@@ -84,11 +82,7 @@ const bridge: EditorBridge = {
   },
   pickDirectory: kind => command('pick_directory', { kind }),
   pickResource: kind => command('pick_resource', { kind }),
-  async openProject(paths, context) {
-    const info = await command<Awaited<ReturnType<EditorBridge['openProject']>>>('open_project', { paths, context });
-    generation = info.id;
-    return info;
-  },
+  openProject: (paths, context) => command('open_project', { paths, context }),
   setUiLanguage: uiLanguage => command('set_preferences', { patch: { uiLanguage } }),
   setAppearance: appearance => command('set_preferences', { patch: { appearance: parseAppearance(appearance) } }),
   setUiScale: uiScale => command('set_preferences', { patch: { uiScale } }),
@@ -126,15 +120,7 @@ const bridge: EditorBridge = {
   saveLanguage: (project, filename, revision, bytes) => command('save_language', bytes, {
     'x-editor-project': project, 'x-editor-filename': encodeURIComponent(filename), 'x-editor-revision': revision,
   }),
-  setDirty(dirty) {
-    const project = generation;
-    dirtyUpdates = dirtyUpdates.then(() => command<void>('set_dirty', { project, dirty }))
-      .catch(error => console.error(error));
-  },
-  async confirmDiscard(scope) {
-    await dirtyUpdates;
-    return command('confirm_discard', { scope });
-  },
+  confirmDiscard: scope => command('confirm_discard', { scope }),
 };
 
 window.editor = bridge;

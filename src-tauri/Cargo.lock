@@ -307,6 +307,7 @@ dependencies = [
  "icu_collator",
  "icu_locale",
  "indexmap 2.14.2",
+ "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "percent-encoding",

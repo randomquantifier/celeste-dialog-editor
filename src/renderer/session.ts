@@ -81,21 +81,27 @@ export class LanguageSession {
   }
 
   replaceResources(files: LanguageFiles) {
-    this.resourceRevision = files.resourceRevision;
-    this.vanilla = files.vanilla && DialogueDocument.fromBytes(files.vanillaId, files.vanilla);
-    this.resourceNotes = [...(files.resourceNotes ?? [])];
-    this.referenceLabels = new Map((files.dependencies ?? []).map(file => [file.sourceId, file.label ?? file.sourceId]));
-    this.dependencies = (files.dependencies ?? []).flatMap(file => {
+    const vanilla = files.vanilla && DialogueDocument.fromBytes(files.vanillaId, files.vanilla);
+    const resourceNotes = [...(files.resourceNotes ?? [])];
+    const referenceLabels = new Map((files.dependencies ?? []).map(file => [file.sourceId, file.label ?? file.sourceId]));
+    const dependencies = (files.dependencies ?? []).flatMap(file => {
       try {return [DialogueDocument.fromBytes(file.sourceId, file.bytes)];}
-      catch {this.resourceNotes.push('Cannot decode ' + file.sourceId); return [];}
+      catch {resourceNotes.push('Cannot decode ' + file.sourceId); return [];}
     });
-    let base = this.vanilla && readLanguage(this.vanilla);
+    let base = vanilla && readLanguage(vanilla);
     let header = base?.label || base?.icon ? base : undefined;
     const preserve = Boolean(header);
-    for (const dependency of this.dependencies) {
+    for (const dependency of dependencies) {
       base = readLanguage(dependency, base, {header, preserve});
       header = base;
     }
+
+    // Publish the revision and its resources together only after parsing succeeds.
+    this.resourceRevision = files.resourceRevision;
+    this.vanilla = vanilla;
+    this.resourceNotes = resourceNotes;
+    this.referenceLabels = referenceLabels;
+    this.dependencies = dependencies;
     this.baseLanguage = base;
     this.headerOptions = {header, preserve};
     this.languages = new WeakMap();

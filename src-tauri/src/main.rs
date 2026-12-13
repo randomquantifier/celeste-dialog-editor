@@ -4,6 +4,8 @@ mod font_generation;
 mod font_install;
 #[cfg(feature = "functional-test")]
 mod functional_test;
+#[cfg(target_os = "macos")]
+mod mac_quit;
 mod packs;
 mod project;
 
@@ -68,7 +70,6 @@ struct Editor {
     resource_grants: HashSet<PathBuf>,
     project: Option<Arc<Project>>,
     open_request: u64,
-    dirty: bool,
     confirming: bool,
 }
 
@@ -119,7 +120,6 @@ impl Editor {
             resource_grants,
             project: None,
             open_request: 0,
-            dirty: false,
             confirming: false,
         }
     }
@@ -321,12 +321,6 @@ async fn open_project(
         prefs.recent.insert(0, info.paths.clone());
         prefs.recent.truncate(8);
     })?;
-    if !editor.project.as_ref().is_some_and(|old| {
-        old.info.paths.content == info.paths.content
-            && old.info.paths.editable == info.paths.editable
-    }) {
-        editor.dirty = false;
-    }
     editor.project = Some(project);
     Ok(info)
 }
@@ -467,14 +461,6 @@ fn set_preferences(
     Ok(())
 }
 
-#[tauri::command]
-fn set_dirty(state: EditorState<'_>, project: Option<String>, dirty: bool) {
-    let mut editor = state.lock().unwrap();
-    if editor.project.as_ref().map(|p| p.info.id.as_str()) == project.as_deref() {
-        editor.dirty = dirty;
-    }
-}
-
 fn discard_dialog(
     app: &AppHandle,
     chinese: bool,
@@ -537,30 +523,48 @@ async fn confirm_discard(
     .await
 }
 
-fn confirm_exit(app: &AppHandle, prevent: impl FnOnce(), proceed: impl FnOnce() + Send + 'static) {
-    let state = app.state::<Mutex<Editor>>();
-    let mut editor = state.lock().unwrap();
-    if !editor.dirty {
-        return;
+// Neither a cached clean flag nor a missing WebView response authorizes discarding data.
+fn finish_exit(window: &tauri::WebviewWindow, allow: bool) {
+    window.state::<Mutex<Editor>>().lock().unwrap().confirming = false;
+    if allow {
+        if let Err(error) = window.destroy() {
+            eprintln!("Could not close window: {error}");
+            let _ = window.eval("document.body.inert = false");
+        }
     }
-    prevent();
+}
+
+fn confirm_exit(window: tauri::WebviewWindow) {
+    let state = window.state::<Mutex<Editor>>();
+    let mut editor = state.lock().unwrap();
     if editor.confirming {
         return;
     }
     editor.confirming = true;
     let chinese = editor.chinese();
     drop(editor);
-    let owned = app.clone();
-    discard_dialog(app, chinese, false).show_with_result(move |result| {
-        let state = owned.state::<Mutex<Editor>>();
-        let mut editor = state.lock().unwrap();
-        editor.confirming = false;
-        if discarded(result) {
-            editor.dirty = false;
-            drop(editor);
-            proceed();
+    let owned = window.clone();
+    let check = "(() => {
+        const dirty = window.hasUnsavedChanges?.();
+        if (dirty === false) document.body.inert = true;
+        return dirty;
+    })()";
+    if let Err(error) = window.eval_with_callback(check, move |value| {
+        #[cfg(feature = "functional-test")]
+        eprintln!("exit check {value}");
+        if value == "false" {
+            finish_exit(&owned, true);
+        } else {
+            let dialog = discard_dialog(owned.app_handle(), chinese, false);
+            #[cfg(target_os = "macos")]
+            let dialog = dialog.parent(&owned);
+            let target = owned.clone();
+            dialog.show_with_result(move |result| finish_exit(&target, discarded(result)));
         }
-    });
+    }) {
+        eprintln!("Could not check for unsaved edits: {error}");
+        finish_exit(&window, false);
+    }
 }
 
 fn product_name(chinese: bool) -> &'static str {
@@ -775,6 +779,8 @@ fn main() {
                 read: tokio::sync::Semaphore::new(4),
                 save: tokio::sync::Semaphore::new(1),
             });
+            #[cfg(target_os = "macos")]
+            mac_quit::install(app.handle())?;
             create_window(app.handle())?;
             Ok(())
         })
@@ -801,7 +807,6 @@ fn main() {
             read_asset,
             save_language,
             set_preferences,
-            set_dirty,
             confirm_discard,
             sync_file_menu
         ])
@@ -817,38 +822,31 @@ fn main() {
         })
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
-                let owned = window.clone();
-                confirm_exit(
-                    window.app_handle(),
-                    || api.prevent_close(),
-                    move || {
-                        let _ = owned.close();
-                    },
-                );
+                api.prevent_close();
+                if let Some(main) = window.get_webview_window("main") {
+                    confirm_exit(main);
+                }
             }
             tauri::WindowEvent::Destroyed => {
                 let state = window.state::<Mutex<Editor>>();
                 let mut editor = state.lock().unwrap();
                 editor.project = None;
                 editor.open_request += 1;
-                editor.dirty = false;
             }
             _ => {}
         })
         .build(context)
         .expect("Tauri startup failed")
         .run(|app, event| match event {
-            tauri::RunEvent::ExitRequested { api, code, .. } => {
+            tauri::RunEvent::ExitRequested { api, code: _code, .. } => {
                 #[cfg(feature = "functional-test")]
-                if code.is_some() {
+                if matches!(_code, Some(0 | 1)) {
                     return;
                 }
-                let handle = app.clone();
-                confirm_exit(
-                    app,
-                    || api.prevent_exit(),
-                    move || handle.exit(code.unwrap_or(0)),
-                );
+                if let Some(main) = app.get_webview_window("main") {
+                    api.prevent_exit();
+                    confirm_exit(main);
+                }
             }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen {

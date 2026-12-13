@@ -78,6 +78,6 @@ export type EditorBridge = {
   readLanguage(project: string, filename: string): Promise<LanguageFiles>;
   readAsset(project: string, path: string): Promise<Uint8Array | undefined>;
   saveLanguage(project: string, filename: string, revision: string, bytes: Uint8Array): Promise<{revision: string}>;
-  setDirty(dirty: boolean): void;
+  setDirty?(dirty: boolean): void;
   confirmDiscard(scope?: 'project' | 'file'): Promise<boolean>;
 };

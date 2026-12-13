@@ -210,3 +210,39 @@ test('established vanilla language headers win while mounted text headers apply 
   const reordered = session('FONT=Earlier,32\nLANGUAGE=custom,Authored\nFONT=Final,48.2\nENTRY=Authored');
   assert.deepEqual([reordered.face, reordered.size], ['Final', Math.fround(48.2)]);
 });
+
+test('failed resource decoding or header parsing retains the entire previous resource snapshot', () => {
+  const files = {sourceId: 'mod', bytes: Buffer.from('ENTRY=x'), revision: 'saved',
+    vanillaId: 'base', vanilla: Buffer.from('BASE=old'), resourceRevision: 'old',
+    resourceNotes: ['original'], dependencies: [{sourceId: 'dep', bytes: Buffer.from('DEP=old')}]};
+  const session = new LanguageSession(files);
+  session.edit('ENTRY', [{from: 1, to: 1, text: '!'}], 'x!');
+  const draft = session.document;
+  const previous = session.language();
+  for (const vanilla of [Buffer.from([0xff]), Buffer.from('FONT=broken,zero')]) {
+    assert.throws(() => session.replaceResources({...files, vanilla, resourceRevision: 'bad',
+      dependencies: [], resourceNotes: ['bad']}));
+    assert.equal(session.resourceRevision, 'old');
+    assert.equal(session.vanilla.text, 'BASE=old');
+    assert.equal(session.dependencies[0].text, 'DEP=old');
+    assert.deepEqual(session.resourceNotes, ['original']);
+    assert.equal(session.language(), previous);
+  }
+  session.replaceResources({...files, resourceRevision: 'new', vanilla: Buffer.from('BASE=new')});
+  assert.equal(session.resourceRevision, 'new');
+  assert.equal(session.language().entries.get('base'), 'new');
+  assert.equal(session.document, draft);
+  assert.equal(session.dirty, true);
+});
+
+test('a delayed save acknowledges only the submitted document and revision', () => {
+  const session = new LanguageSession({sourceId: 'mod', bytes: Buffer.from('ENTRY=x'), revision: 'v1'});
+  session.edit('ENTRY', [{from: 1, to: 1, text: 'y'}], 'xy');
+  const submitted = session.document;
+  session.edit('ENTRY', [{from: 2, to: 2, text: 'z'}], 'xyz');
+  session.markSaved(submitted, 'v2');
+  assert.equal(session.revision, 'v2');
+  assert.equal(session.saved.entryText('ENTRY'), 'xy');
+  assert.equal(session.projection('ENTRY').text, 'xyz');
+  assert.ok(session.dirty && session.entryDirty('ENTRY'));
+});
