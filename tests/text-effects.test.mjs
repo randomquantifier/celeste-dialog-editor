@@ -67,11 +67,22 @@ test('draw timing, source hits and fallback stay independent of substituted ink'
   await engine.loadAssets({fonts: ['test.fnt'], content: false});
   const language = readLanguage('FONT=Test,64\nCASE={femto_caseshift}A\nOBF={femto_obfuscated 0}A\nFAIL={femto_caseshift}B');
   const end = async id => {
-    const score = await engine.updateDialogue(language, id);
+    const {score} = await engine.updateDialogue(language, id);
     engine.seek({page: 0, time: score.pages[0].end + .125}, 0);
     return score;
   };
   const frame = raw => {draws.length = 0; engine.render(raw, raw); return draws[0];};
+  const pages = readLanguage('FONT=Test,64\nP=A{break}B');
+  await engine.updateDialogue(pages, 'P');
+  const refreshing = engine.updateDialogue(pages, 'P');
+  engine.seek({page: 1, time: 0}, 0);
+  engine.play(0);
+  const navigated = engine.state();
+  assert.equal(navigated.page, 1);
+  assert.deepEqual((await refreshing).previous, navigated, 'layout retains navigation made while preparing a replacement');
+  const stale = engine.updateDialogue(pages, 'P');
+  engine.cancelUpdate();
+  assert.equal(await stale, undefined);
   const score = await end('CASE');
   const positions = structuredClone(score.sourcePositions);
   const initial = frame(0);

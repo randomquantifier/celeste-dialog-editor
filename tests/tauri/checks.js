@@ -14,6 +14,10 @@
   const $ = selector => document.querySelector(selector);
   const count = () => document.querySelectorAll('.problem-row').length;
   const view = () => $('.source-pane.active-pane .cm-content')?.cmTile?.root?.view;
+  const focusState = editor => JSON.stringify({
+    documentFocused: document.hasFocus(), contentActive: document.activeElement === editor.contentDOM,
+    connected: editor.dom.isConnected, currentView: editor === view(), editorFocused: editor.hasFocus,
+  });
   const select = (element, value) => {
     element.value = value;
     element.dispatchEvent(new Event('change', {bubbles: true}));
@@ -147,7 +151,8 @@
       $('.cursor-button').click();
       check($('.static-control input').checked && $('.playback .speed').value === '1.5' &&
         $('.playback button[title=Play]'), 'Static playback and speed survive editing and history');
-      window.__celesteFunctionalResult = {ok: true, phase: 'unchanged properties preserve source, dirty state and history'};
+      editor.focus();
+      window.__celesteFunctionalResult = {ok: true, phase: 'source fidelity and history. Hidden focus ' + focusState(editor)};
       return;
     }
     if (window.__celesteTestFontGenerator) {
@@ -489,7 +494,12 @@
       const visual = await until(() => $('.visual-pane .cm-content')?.cmTile?.root?.view, 'Open supplementary text in Visual Mode');
       const at = visual.state.doc.toString().lastIndexOf('𠀀');
       visual.focus();
-      await until(() => visual.hasFocus, 'Focus the Visual editor for page synchronization');
+      try {
+        await until(() => visual.hasFocus, 'Focus the Visual editor for page synchronization');
+      } catch (error) {
+        throw new Error('Unicode focus ' + focusState(visual) + '\n' + error.message);
+      }
+      const unicodeFocus = focusState(visual);
       const selectionType = visual.state.selection.constructor;
       // The zero-width page header shares the glyph's UTF-16 offset. Use the
       // forward caret association that a move into the new page supplies.
@@ -501,6 +511,14 @@
       check(next.head === at + 2, 'A Visual caret step must cross the entire supplementary glyph');
       visual.dispatch({selection: selectionType.create([next])});
       check($('.preview .panel-meta').textContent.endsWith('2 / 2'), 'Caret stays on the same preview page after the glyph');
+
+      visual.dispatch({selection: selectionType.create([selectionType.cursor(at, -1)])});
+      await until(() => $('.preview .panel-meta').textContent.endsWith('1 / 2'), 'Backward caret stays on the first card');
+      $('.cursor-button').click();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      check($('.preview .panel-meta').textContent.endsWith('1 / 2') &&
+        visual.state.selection.main.head === at && visual.state.selection.main.assoc < 0,
+      'From cursor preserves backward affinity and the visible page');
 
       await switchFont('Unicode Inherited', 'UNICODE_INHERITED');
       await until(() => canvas()?.dataset.previewEntry === 'UNICODE_INHERITED' && missing().length === 0,
@@ -549,7 +567,34 @@
       await until(() => $('.statusbar').textContent.includes('No unsaved changes'), 'Save authored effect commands');
       action('reload');
       await until(() => view() !== editor && view()?.state.doc.toString() === full, 'Reopen saved effects from disk');
-      window.__celesteFunctionalResult = {ok: true, phase: 'bitmap buckets, supplementary selection, size editing, Femto pixels and fallback, Problems navigation, effect history and reopen'};
+      const effectsView = view();
+      effectsView.focus();
+      // Exercise the mounted attribute controls and CodeMirror history, including
+      // a reversed selection and a supplementary character inside another effect.
+      for (const [label, open, reset, resume = open] of [
+        ['Wave', '{~}', '{/~}'], ['Shake', '{*}', '{/*}'], ['Impact', '{!}', '{/!}'],
+        ['Large', '{^ 2}', '{/^}'], ['Text speed', '{>> 2}', '{>>}'],
+        ['Color', '{#red}', '{#}', '{# ff0000}'], ['Obfuscate', '{femto_obfuscated 40 full}', '{/femto_obfuscated}'],
+        ['Case shift', '{femto_caseshift}', '{/femto_caseshift}'],
+      ]) {
+        const other = label === 'Wave' ? '*' : '~';
+        const wrap = text => '{.50}{' + other + '}' + open + 'A' + text + 'B' + reset + '{/' + other + '}{future tag}';
+        const body = wrap('𠀀');
+        const from = body.indexOf('𠀀');
+        const oldBar = $('.attribute-bar.active');
+        effectsView.dispatch({changes: {from: 0, to: effectsView.state.doc.length, insert: body},
+          selection: {anchor: from + 2, head: from}});
+        const remove = await until(() => $('.attribute-bar.active') !== oldBar &&
+          $('.attribute-bar.active button[aria-label="Remove ' + label + '"]'),
+          'Attribute control for ' + label);
+        remove.click();
+        check(effectsView.state.doc.toString() === wrap(reset + '𠀀' + resume), label + ' removal escaped selection');
+        const {anchor, head} = effectsView.state.selection.main;
+        check(anchor === head + 2 && effectsView.state.sliceDoc(head, anchor) === '𠀀', label + ' lost reverse selection');
+        history('z');
+        check(effectsView.state.doc.toString() === body, label + ' must undo in one step');
+      }
+      window.__celesteFunctionalResult = {ok: true, phase: 'bitmap buckets, supplementary selection, size editing, Femto pixels and fallback, Problems navigation, effect history, reopen and all eight Visual selection scopes. Unicode focus ' + unicodeFocus};
       return;
     }
     await until(() => $('.preview canvas')?.dataset.previewEntry === 'FIRST', 'First entry did not render');

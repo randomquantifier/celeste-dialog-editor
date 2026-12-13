@@ -835,11 +835,14 @@ export function createPreview(canvas: HTMLCanvasElement, readAsset: PreviewAsset
     const request = ++revision;
     const next = await prepareDialogue(language, id, context);
     if (request !== revision || !isCurrent()) return undefined;
+    // The user can still navigate the displayed score while assets load.
+    // Sample playback immediately before replacing it.
+    const previous = state();
     textures = next.portraits;
     compiled = next.dialogue;
     playing = false;
     seek({page: 0, time: 0});
-    return compiled.score;
+    return {score: compiled.score, previous};
   }
 
   function seek(position: PlaybackPosition, now = performance.now()) {

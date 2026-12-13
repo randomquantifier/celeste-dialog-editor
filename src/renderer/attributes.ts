@@ -118,6 +118,7 @@ class AttributeMarker implements LayerMarker {
         };
         input.addEventListener('blur', commit);
         input.addEventListener('keydown', event => {
+          if (event.isComposing) return;
           if (event.key === 'Enter') {event.preventDefault(); commit(); view.focus();}
           if (event.key === 'Escape') {input.value = value; view.focus();}
         });
@@ -166,8 +167,11 @@ class AttributeMarker implements LayerMarker {
 
 export function attributeMarkers(view: EditorView, runs: TextRun[], apply: AttributeAction, openColor: (color: AttributeColor) => void, hover?: {from: number; at: number}) {
   const selection = view.state.selection.main;
-  const at = selection.empty ? selection.head : selection.from;
-  const active = runs.find(run => run.from <= at && at < run.to) ?? runs.find(run => run.to === at);
+  // A range can start on hidden syntax or a command. Bind its controls to
+  // the first selected text, never to the run immediately before it.
+  const active = selection.empty
+    ? runs.find(run => run.from <= selection.head && selection.head < run.to) ?? runs.find(run => run.to === selection.head)
+    : runs.find(run => run.to > selection.from && run.from < selection.to);
   const hovered = hover && runs.find(run => run.from === hover.from);
   const origin = editorOrigin(view);
   const content = view.contentDOM.getBoundingClientRect();

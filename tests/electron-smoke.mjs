@@ -477,6 +477,48 @@ try {
   await until(`document.querySelector('.visual-page-header[data-page="2"]')?.getAttribute('aria-current') === 'true'`);
   await clickFirstCardFooter();
   assert.equal((await editorState()).head, (await editorState()).source.indexOf('Second page'));
+  const footer = await editorState();
+  await pointer('.cursor-button');
+  await until("Boolean(document.querySelector('button[title=Play]'))");
+  assert.match(await evaluate("document.querySelector('.panel-meta').textContent"), /1 \/ 2$/);
+  assert.deepEqual(await editorState(), footer);
+
+  // Queue both intents before the edited layout can arrive.
+  for (const [headerPage, caretPage, headerLast] of [[1, 2, false], [2, 1, false], [2, 1, true]]) {
+    await evaluate(`(() => {
+      const view = document.querySelector('.cm-content').cmTile.root.view;
+      view.dispatch({changes: {from: view.state.doc.length, insert: '!'}});
+      const header = () => document.querySelectorAll('.visual-page-header')[${headerPage - 1}].click();
+      const caret = () => {
+        view.focus();
+        view.dispatch({selection: {anchor: ${caretPage} === 2 ? view.state.doc.length : view.state.doc.toString().indexOf('Updated')}});
+      };
+      if (${headerLast}) {caret(); header();} else {header(); caret();}
+    })()`);
+    const expected = headerLast ? headerPage : caretPage;
+    await until(`document.querySelector('.preview-stage').getAttribute('aria-busy') === 'false' &&
+      document.querySelector('.panel-meta').textContent.endsWith(' · ${expected} / 2')`);
+    await key('z','KeyZ',modKey,90);
+    assert.equal((await editorState()).source, footer.source);
+    await until("Boolean(document.querySelector('.cursor-button:enabled'))");
+  }
+  // Leaving during a pending page request must retire that request.
+  await evaluate(`(() => {
+    const view = document.querySelector('.cm-content').cmTile.root.view;
+    view.dispatch({changes: {from: view.state.doc.length, insert: '!'}});
+    document.querySelectorAll('.visual-page-header')[1].click();
+    document.querySelector('[data-entry-id=MOD_SECOND]').click();
+  })()`);
+  await until("document.querySelector('.preview canvas').dataset.previewEntry === 'MOD_SECOND'");
+  await evaluate("document.querySelector('[data-entry-id=MOD_FIRST]').click()");
+  await until("document.querySelector('.preview canvas').dataset.previewEntry === 'MOD_FIRST'");
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+  assert.match(await evaluate("document.querySelector('.panel-meta').textContent"), /1 \/ 2$/);
+  await evaluate("document.querySelector('.cm-content').cmTile.root.view.focus()");
+  await key('z','KeyZ',modKey,90);
+  assert.equal((await editorState()).source, footer.source);
+  await until("Boolean(document.querySelector('.cursor-button:enabled'))");
+  await clickFirstCardFooter();
   const diagnosticPanel = () => evaluate(`(() => {
     const details = [...document.querySelectorAll('.settings details')]
       .find(element => element.querySelector('summary')?.textContent === 'Visual click diagnostics');
@@ -587,6 +629,25 @@ try {
   assert.deepEqual(await editorState(), beforeHover);
   await dragText(await textPoint('swift', 1), await textPoint('Second page', 3));
   assert.equal((await editorState()).selected, 'wift{>>}{break}Sec');
+  await dragText(await textPoint('swift', 4), await textPoint('swift', 1));
+  const backwards = await editorState();
+  assert.equal(backwards.selected, 'wif');
+  await pointer('button[aria-label="Remove Text speed"]');
+  const partial = await editorState();
+  assert.equal(partial.source, backwards.source.replace('swift', 's{>>}wif{>> 2}t'));
+  assert.equal(partial.selected, 'wif');
+  assert.ok(partial.anchor > partial.head);
+  await key('z','KeyZ',modKey,90);
+  assert.deepEqual(await editorState(), backwards);
+  await clickPoint(await textPoint('swift', 2));
+  const beforeComposition = await editorState();
+  await call('Input.imeSetComposition', {text:'zhong', selectionStart:5, selectionEnd:5});
+  await pointer('button[aria-label="Edit .50 s"]');
+  assert.ok(await evaluate("document.querySelector('.cm-content').cmTile.root.view.composing && !document.querySelector('.widget-popover')"));
+  await call('Input.insertText', {text:'中'});
+  assert.equal((await editorState()).source, beforeComposition.source.replace('swift', 'sw中ift'));
+  await key('z','KeyZ',modKey,90);
+  assert.equal((await editorState()).source, beforeComposition.source);
   await clickPoint(await textPoint('swift', 2));
   await until("document.querySelector('.attribute-speed input')?.defaultValue === '2'");
   await until(`document.querySelector(".speed-multiplier")?.textContent === '2×'`);

@@ -71,6 +71,16 @@ class CommandWidget extends WidgetType {
     indicator.setAttribute('aria-hidden', 'true');
     indicator.textContent = '⌄';
     menu.setAttribute('aria-label', t('Edit {command}', {command: commandLabel(this.token.widget)}));
+    // Don't move the IME insertion point onto a command or let the button
+    // take focus before the composition has been committed or cancelled.
+    const keepComposition = (event: Event) => {
+      if (!view.compositionStarted && !view.composing) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    label.addEventListener('pointerdown', keepComposition, true);
+    label.addEventListener('click', keepComposition, true);
+    label.addEventListener('dblclick', keepComposition, true);
     const open = () => {
       select(view, this.token);
       this.actions.edit({...this.token, kind: 'command'}, menu, view);
@@ -80,7 +90,7 @@ class CommandWidget extends WidgetType {
     menu.addEventListener('click', open);
     let drag: {x: number; y: number; marker?: HTMLElement; target?: number} | undefined;
     grip.addEventListener('pointerdown', event => {
-      if (event.button !== 0 || view.compositionStarted) return;
+      if (event.button !== 0) return;
       event.preventDefault();
       select(view, this.token);
       drag = {x: event.clientX, y: event.clientY};

@@ -2,7 +2,6 @@ import type {FontCoverageLookup} from '../core/glyphs.ts';
 import {diagnostic, t} from './language.ts';
 import {useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore} from 'react';
 import type {MouseEvent} from 'react';
-import {positionAtSource} from '../core/dialogue.ts';
 import type {Origin, PlaybackPosition, PreviewContext, Score} from '../core/dialogue.ts';
 import {createPreview} from '../core/engine.ts';
 import type {DialogueDocument} from '../core/document.ts';
@@ -37,7 +36,7 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
   requestedPage?: {page: number; session: LanguageSession; id: string};
   onFontCoverage: (projectId: string, lookup: FontCoverageLookup | null) => void;
   onPortraits: (library: PortraitLibrary | undefined) => void;
-  context: PreviewContext; cursor: () => number | undefined; navigate: (origin: Origin) => void;
+  context: PreviewContext; cursor: (score: Score) => PlaybackPosition | undefined; navigate: (origin: Origin) => void;
 }) {
   const snapshot = useDocument(session);
   const translatedSnapshot = useDocument(other?.session);
@@ -116,7 +115,6 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
         try {
           const filename = language;
           const parsed = session.language(snapshot);
-          const before = active.state();
           const comparison: string[] = [];
           if (other && translatedSnapshot?.getEntry(id)) {
             try {
@@ -131,8 +129,9 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
             }
           }
           if (!isCurrent()) return;
-          const next = await active.updateDialogue(parsed, id, context, isCurrent);
-          if (!isCurrent() || !next) return;
+          const update = await active.updateDialogue(parsed, id, context, isCurrent);
+          if (!isCurrent() || !update) return;
+          const {score: next, previous: before} = update;
           const page = sameEntry ? Math.min(before.page, next.pages.length - 1) : 0;
           const full = isStatic() || !sameEntry || before.finished;
           active.seek({page, time: full ? next.pages[page].end + 0.125 : before.time}, clock.current);
@@ -152,13 +151,18 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
       clearTimeout(timer);
       active.cancelUpdate();
     };
-  // Playback and presentation state are sampled when the source revision changes.
+  // Playback controls are sampled at commit, without restarting layout.
   }, [active, snapshot, session, id, context, translatedSnapshot, other?.session]);
 
   useEffect(() => {if (score) onPage(playback.page);}, [score, playback.page, onPage]);
   useEffect(() => {
-    if (!requestedPage || requestedPage === handledPage.current || requestedPage.session !== session || requestedPage.id !== id || !score) return;
+    if (!requestedPage || requestedPage === handledPage.current) return;
+    // Wait only while the target is still open. Returning to an entry later
+    // must not replay a click from before the switch.
+    const matches = requestedPage.session === session && requestedPage.id === id;
+    if (matches && !score) return;
     handledPage.current = requestedPage;
+    if (!matches || !score) return;
     const target = score.pages[requestedPage.page];
     if (target && active?.state().page !== requestedPage.page)
       move({page: requestedPage.page, time: target.end + 0.125}, false);
@@ -201,9 +205,7 @@ export function PreviewPane({project, session, id, context, cursor, navigate, ot
   }
 
   function fromCursor() {
-    const offset = cursor();
-    if (offset === undefined || !score || !snapshot) return;
-    const position = positionAtSource(score, snapshot.sourceId, offset);
+    const position = score && cursor(score);
     if (position) start(position);
   }
 

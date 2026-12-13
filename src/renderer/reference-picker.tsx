@@ -77,9 +77,9 @@ export function ReferencePicker({library, initial = '', original, close, apply, 
     if (!engine || !catalog || !target) return;
     let disposed = false;
     const timer = window.setTimeout(() => {
-      void engine.updateDialogue(catalog.language, target, library?.context).then(score => {
-        if (disposed || !score) return;
-        engine.seek({page: 0, time: score.pages[0].end + 0.125}, 0);
+      void engine.updateDialogue(catalog.language, target, library?.context).then(update => {
+        if (disposed || !update) return;
+        engine.seek({page: 0, time: update.score.pages[0].end + 0.125}, 0);
         engine.render(0);
         setPreview({id: target, error: ''});
       }, error => {if (!disposed) setPreview({id: target, error: cleanError(error)});});

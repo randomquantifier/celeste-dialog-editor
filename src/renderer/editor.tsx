@@ -110,12 +110,8 @@ export function applyEditorRename(session: LanguageSession, document: DialogueDo
 export type FormatChoices = {color: string; speed: string};
 
 export function formatSelection(view: EditorView, effect: Effect, value?: string | boolean, toggle = true,
-  {anchor, head} = view.state.selection.main) {
+  {anchor, head}: {anchor: number; head: number} = view.state.selection.main) {
   if (view.composing || view.compositionStarted) return false;
-  return formatRange(view, anchor, head, effect, value, toggle);
-}
-
-function formatRange(view: EditorView, anchor: number, head: number, effect: Effect, value?: string | boolean, toggle = false) {
   const plan = planFormat(view.state.doc.toString(), anchor, head, effect, value, toggle);
   if (plan) {
     view.dispatch({changes: plan.changes, selection: {anchor: plan.anchor, head: plan.head},
@@ -171,10 +167,9 @@ export function EditorPane({session, id, viewRef, onChange, onError, language, a
     edit: (edit, anchor, view) => latest.current.onVisualEdit(edit, anchor, view),
     attribute: (view, run, effect, value) => {
       const selection = view.state.selection.main;
-      const useSelection = !selection.empty && (value === undefined || effect === 'size' || effect === 'obfuscate' || effect === 'caseshift');
       const selectedValue = effect === 'color' || effect === 'speed' ? latest.current.choices[effect] : undefined;
-      formatRange(view, useSelection ? selection.anchor : run.from, useSelection ? selection.head : run.to,
-        effect, value ?? selectedValue);
+      const range = selection.empty ? {anchor: run.from, head: run.to} : selection;
+      formatSelection(view, effect, value ?? selectedValue, false, range);
     },
   });
   const contentLabels = () => EditorView.contentAttributes.of({'aria-label': t('Dialogue source'), spellcheck: 'false'});

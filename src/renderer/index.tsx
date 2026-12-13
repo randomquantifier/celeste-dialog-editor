@@ -13,8 +13,9 @@ import type {UiScale} from '../ui-scale.ts';
 import type {UiLanguage} from '../i18n.ts';
 import type {CSSProperties} from 'react';
 import {createRoot} from 'react-dom/client';
+import type {SelectionRange} from '@codemirror/state';
 import type {EditorView} from '@codemirror/view';
-import type {Origin, PreviewContext} from '../core/dialogue.ts';
+import type {Origin, PreviewContext, Score} from '../core/dialogue.ts';
 import type {EditorBridge, Preferences, ProjectInfo, ProjectPaths} from '../shared.ts';
 import {applyEditorRename, detachEntryHistories, EditorPane, rememberEditor, restoreEntryHistories} from './editor.tsx';
 import type {FormatChoices} from './editor.tsx';
@@ -191,7 +192,7 @@ function App() {
     finding: TextFinding; fix: boolean; slot: Slot; session: LanguageSession; projectId: string;
   }>();
   const [definitionView, setDefinitionView] = useState<{file: string; id: string; line: number; text: string}>();
-  const problemPage = useRef<{view: EditorView; slot: Slot; anchor: number; head: number}>(undefined);
+  const pendingSelection = useRef<{view: EditorView; slot: Slot; selection: SelectionRange}>(undefined);
   const activeProject = useRef<string | undefined>(undefined);
   const fileMenu = useRef<HTMLDetailsElement>(null);
   const shortcuts = useMemo(() => preferences.shortcuts ?? {}, [preferences.shortcuts]);
@@ -248,7 +249,8 @@ function App() {
   // A session can advance between a render and a selection event. Check the
   // live document each time instead of caching a match for the entire render.
   function layoutFor(session?: LanguageSession) {
-    return layouts.find(layout => layout.session === session && layout.snapshot === session?.document && layout.id === entryId);
+    return layouts.find(layout => layout.session === session && layout.snapshot === session?.document &&
+      layout.id === entryId && layout.context === previewContext);
   }
 
   const headers = useMemo(() => sessions.map(item => {
@@ -256,9 +258,10 @@ function App() {
     if (!item || !layout || !item.document.getEntry(entryId)) return undefined;
     const span = item.projection(entryId);
     return pageHeaders(layout.score, item.document.sourceId, span, span.text);
-  }), [layouts, entryId, sessions[0], sessions[0]?.document, sessions[1], sessions[1]?.document]);
+  }), [layouts, entryId, previewContext, sessions[0], sessions[0]?.document, sessions[1], sessions[1]?.document]);
 
   function goToPage(slot: Slot, page: number) {
+    pendingSelection.current = undefined;
     const target = sessions[slot];
     if (!target) return;
     const view = views[slot].current;
@@ -267,12 +270,22 @@ function App() {
     setPageRequest({session: target, id: entryId, page});
   }
 
+  // Page headers and the caret compete for the same preview. Keep only the
+  // latest intent while waiting for a layout of the edited document.
+  function deferSelection(slot: Slot, view: EditorView) {
+    setPageRequest(undefined);
+    pendingSelection.current = {slot, view, selection: view.state.selection.main};
+  }
+
   function editorSelection(slot: Slot, editor?: EditorView, mounted = false) {
     if (slot === active) toolbarUpdates.dispatchEvent(new Event('editor-update'));
     if (mounted) redraw();
+    if (pendingSelection.current?.slot === slot) pendingSelection.current = undefined;
     const target = sessions[slot];
+    if (mode !== 'visual' || !editor?.hasFocus || !target?.document.getEntry(entryId) ||
+        editor.compositionStarted || editor.composing) return;
     const layout = layoutFor(target);
-    if (mode !== 'visual' || !editor?.hasFocus || !target || !layout || !target.document.getEntry(entryId)) return;
+    if (!layout) return deferSelection(slot, editor);
     const projection = target.projection(entryId);
     const selection = editor.state.selection.main;
     const {head, assoc} = selection;
@@ -926,11 +939,17 @@ function App() {
     newIdButton.current?.focus();
   }
 
-  function cursor() {
+  function cursor(score: Score) {
     const view = views[active].current;
     if (!session?.document.getEntry(entryId) || !view) return undefined;
     const span = session.projection(entryId);
-    return span.from + span.offsets[view.state.selection.main.head];
+    const selection = view.state.selection.main;
+    const position = positionAtSource(score, session.document.sourceId, span.from + span.offsets[selection.head]);
+    if (mode !== 'visual' || !position) return position;
+    const page = visualPageAtSelection(score, headers[active], position, selection);
+    // A backward caret at a shared boundary is at the end of the preceding
+    // page. Its raw playback timestamp belongs to the next page.
+    return page === position.page ? position : {page, time: score.pages[page].end + 0.125};
   }
 
   function navigate(origin: Origin) {
@@ -950,7 +969,7 @@ function App() {
     if (!project || !ruleEnabled(finding.rule, diagnosticSettings, translations) || busy || saving) return;
     if (views.some(({current}) => current?.composing || current?.compositionStarted)) return;
     const request = ++problemsRequest.current;
-    problemPage.current = undefined;
+    pendingSelection.current = undefined;
     const current = () => request === problemsRequest.current && activeProject.current === project.id;
     const stale = () => status('This problem has changed. Select an updated result.', true);
     async function authored(file: string) {
@@ -1033,25 +1052,20 @@ function App() {
     view.dispatch({selection: {anchor: warning.from, head: warning.to}, scrollIntoView: true});
     if (fix && warning.rule === 'full-width-punctuation') applyPunctuationFix(view, [warning]);
     if (fix && warning.rule === 'ascii-punctuation-spacing') applySpacingFix(view, warning);
-    if (mode === 'visual') {
-      const {anchor, head} = view.state.selection.main;
-      problemPage.current = {view, slot, anchor, head};
-    }
+    if (mode === 'visual' && !layoutFor(target)) deferSelection(slot, view);
   }, [problemTarget]);
 
   useEffect(() => {
-    const pending = problemPage.current;
-    if (!pending || mode !== 'visual') return;
-    const {view, slot, anchor, head} = pending;
-    const selected = view.state.selection.main;
-    if (views[slot].current !== view || !view.hasFocus || selected.anchor !== anchor || selected.head !== head) {
-      problemPage.current = undefined;
+    const pending = pendingSelection.current;
+    if (!pending) return;
+    const {view, slot, selection} = pending;
+    if (mode !== 'visual' || slot !== active || views[slot].current !== view ||
+        !view.hasFocus || view.state.selection.main !== selection) {
+      pendingSelection.current = undefined;
       return;
     }
-    if (!layoutFor(sessions[slot])) return;
-    problemPage.current = undefined;
-    editorSelection(slot, view);
-  }, [layouts, problemTarget, mode]);
+    if (layoutFor(sessions[slot])) editorSelection(slot, view);
+  }, [layouts, active, mode]);
 
   function closeMenu(action: () => void) {
     if (fileMenu.current) {
