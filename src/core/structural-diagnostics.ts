@@ -16,7 +16,7 @@ export function commandWarnings(id: string, body: string): CommandWarning[] {
   function validate(to: number, unclosed = false) {
     if (nested) return;
     const [name, ...args] = command.trim().split(/\s+/);
-    if (!recognized.has(name)) return;
+    if (!recognized.has(name) || (name === '+' && !command.startsWith('+'))) return;
     const issue = unclosed ? 'unclosed'
       : name === 'femto_obfuscated' && obfuscation(args).invalid ? 'obfuscation-number'
       : name === '^' ? textScale(args[0]).issue

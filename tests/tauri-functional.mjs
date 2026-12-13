@@ -11,6 +11,7 @@ if (process.platform !== 'darwin') {
   console.log('SKIP packaged Tauri functional test: macOS WKWebView is required');
   process.exit(0);
 }
+const foreground = process.argv.includes('--foreground');
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const target = process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
 const targetDir = resolve(repo, process.env.CELESTE_TAURI_TEST_TARGET_DIR || 'src-tauri/target/functional-test');
@@ -28,8 +29,12 @@ const encode = text => Buffer.concat([Buffer.from([255, 254]), Buffer.from(text.
 
 async function run(root, phase = 'project', exit) {
   const env = {...process.env, CELESTE_FUNCTIONAL_TEST_ROOT: root};
+  if (foreground && !['font-sources', 'fidelity', 'font-generator'].includes(phase)) env.CELESTE_TEST_FOREGROUND = '1';
+  else delete env.CELESTE_TEST_FOREGROUND;
   if (exit) env.CELESTE_TEST_EXIT = exit;
   else delete env.CELESTE_TEST_EXIT;
+  if (phase === 'fidelity') env.CELESTE_TEST_FIDELITY = '1';
+  else delete env.CELESTE_TEST_FIDELITY;
   delete env.CELESTE_FUNCTIONAL_TEST_RESTART;
   delete env.CELESTE_FUNCTIONAL_TEST_EMPTY;
   delete env.CELESTE_FUNCTIONAL_TEST_FONTS;
@@ -116,6 +121,13 @@ await withTestDirectory('celeste-tauri-functional-', async directory => {
       assert.equal(identity, 'io.github.randomquantifier.celeste-dialog-functional-test');
       await run(root, 'font-sources');
       if (process.env.CELESTE_TAURI_FONT_SOURCES_ONLY === '1') return;
+      const english = join(mod, 'Dialog/English.txt');
+      const authored = encode('FIRST={.50}Hi{+ second }{future tag}\r\nSECOND=OK');
+      await writeFile(english, authored);
+      await writeFile(prefs, JSON.stringify({recent: [{content, mod}], context: {}, uiLanguage: 'en'}));
+      await run(root, 'fidelity');
+      assert.deepEqual(await readFile(english), authored);
+      await writeFile(english, encode(original));
       await addFontGeneratorFixture(content, dependency, mod);
       const generatorFile = join(mod, 'Dialog/Generator.txt');
       const originalGenerator = await readFile(generatorFile);
@@ -139,6 +151,10 @@ await withTestDirectory('celeste-tauri-functional-', async directory => {
       assert.match(execFileSync('unzip', ['-p', zip, entries[0]], {encoding: 'utf8'}), /id="131072"/);
       if (process.env.CELESTE_TAURI_FONT_GENERATOR_ONLY === '1') return;
       await writeFile(prefs, JSON.stringify({recent: [], context: {}, uiLanguage: 'en'}));
+      if (!foreground) {
+        console.log('SKIP AppKit shortcuts, exit sheets, project/restart and focus tests require --foreground');
+        return;
+      }
       await run(root, 'empty');
       await writeFile(prefs, JSON.stringify({recent: [{content, mod}], context: {}, uiLanguage: 'en'}));
       for (const scenario of ['quit-immediate', 'quit-delayed', 'quit-held', 'quit-failed', 'quit-unknown',

@@ -7,15 +7,15 @@ The default benchmark generates Content and a controlled Mods library, matching 
 ```sh
 npm ci
 CELESTE_PROFILE=1 npm run build
-BENCH_IDS=2000 node tests/performance-electron.mjs
-BENCH_IDS=10000 node tests/performance-electron.mjs
+BENCH_IDS=2000 node tests/performance-electron.mjs --foreground
+BENCH_IDS=10000 node tests/performance-electron.mjs --foreground
 
 CELESTE_TEST_REAL=1 CELESTE_CONTENT_DIR="/path/to/Celeste/Content" \
   BENCH_MOD_DIR="/path/to/unpacked/SecretSantaCollab2026" \
   BENCH_SHORT_ID="SSC2025_0_Lobbies_1_Easy" \
   BENCH_LONG_ID="SSC2025_corkr900_cs_pirateship" \
   BENCH_CPU_PROFILE="/tmp/celeste-editor.cpuprofile" \
-  node tests/performance-electron.mjs
+  node tests/performance-electron.mjs --foreground
 ```
 
 The Chrome DevTools Protocol sends native typing, caret, and Shift-selection input and waits for two animation frames. Those times include dispatch, renderer work, and the display refresh interval. The script also measures process launch to first preview, editor switching, switch to rendered preview, document editing, language preparation, layout compilation, React Profiler commits, DOM nodes, and heap usage before and after an explicit collection. Interactive cases use ten samples each and switching uses eight. The generated fixtures also verify that Locate reaches the last offscreen ID and that both lists keep a bounded number of mounted rows. Load the optional CPU profile in Chromium DevTools or another CPU profile viewer. Run a normal `npm run build` to restore the production renderer after profiling.
@@ -63,7 +63,7 @@ The opt-in stress run uses synthetic files. Run it with the production build to 
 
 ```sh
 npm run build
-BENCH_IDS=10000 BENCH_STRESS=1 node tests/performance-electron.mjs
+BENCH_IDS=10000 BENCH_STRESS=1 node tests/performance-electron.mjs --foreground
 ```
 
 It checks live nested-reference changes, virtual-window keyboard navigation, inline renaming, dragging across a virtual window, and Locate. It then performs 960 edits across twelve project switches and checks that the retained JavaScript heap stabilizes after explicit collections. The production run on macOS ARM64 retained 10.9–11.3 MB of JavaScript heap after collection. The asset limits and project-scope checks also cover decoded resources held outside that heap.

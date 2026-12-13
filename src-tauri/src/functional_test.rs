@@ -10,6 +10,10 @@ const SCRIPT: &str = concat!(
     include_str!("../../tests/tauri/checks.js")
 );
 
+pub fn foreground() -> bool {
+    std::env::var("CELESTE_TEST_FOREGROUND").as_deref() == Ok("1")
+}
+
 pub fn configure(context: &mut Context<Wry>) {
     assert_eq!(
         context.config().identifier,
@@ -56,6 +60,7 @@ pub fn check_paths(preference_file: &Path, paths: &Paths) -> Result<()> {
 
 pub fn script() -> String {
     let exit = serde_json::json!(std::env::var("CELESTE_TEST_EXIT").ok());
+    let fidelity = std::env::var_os("CELESTE_TEST_FIDELITY").is_some();
     let restart = std::env::var_os("CELESTE_FUNCTIONAL_TEST_RESTART").is_some();
     let empty = std::env::var_os("CELESTE_FUNCTIONAL_TEST_EMPTY").is_some();
     let fonts = std::env::var_os("CELESTE_FUNCTIONAL_TEST_FONTS").is_some();
@@ -63,7 +68,7 @@ pub fn script() -> String {
     let font_sources = std::env::var_os("CELESTE_FUNCTIONAL_TEST_FONT_SOURCES").is_some();
     let font_generator = std::env::var_os("CELESTE_FUNCTIONAL_TEST_FONT_GENERATOR").is_some();
     format!(
-        "window.__celesteTestExit = {exit}; window.__celesteTestRestart = {restart}; window.__celesteTestEmpty = {empty}; window.__celesteTestFonts = {fonts}; window.__celesteTestFontLab = {font_lab}; window.__celesteTestFontSources = {font_sources}; window.__celesteTestFontGenerator = {font_generator};\n{SCRIPT}"
+        "window.__celesteTestFidelity = {fidelity}; window.__celesteTestExit = {exit}; window.__celesteTestRestart = {restart}; window.__celesteTestEmpty = {empty}; window.__celesteTestFonts = {fonts}; window.__celesteTestFontLab = {font_lab}; window.__celesteTestFontSources = {font_sources}; window.__celesteTestFontGenerator = {font_generator};\n{SCRIPT}"
     )
 }
 
@@ -186,6 +191,9 @@ impl NativeKey {
     fn post(self, window: &WebviewWindow, menu_only: bool) -> Result<bool> {
         use objc2_app_kit::{NSApplication, NSEvent, NSEventType};
         use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
+        if !foreground() {
+            return Err("Native keys require --foreground".into());
+        }
         let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
         let Some(key_window) = app.keyWindow() else {
             window.set_focus().map_err(|error| error.to_string())?;

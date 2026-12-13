@@ -11,6 +11,10 @@ import {createContent} from './support/fixtures.mjs';
 import {processClosed, stopProcess} from './support/process.mjs';
 import {dialogueFile, gameContent, optionalCheck, realResources, requireDialogueIds} from './support/real-resources.mjs';
 
+if (!process.argv.includes('--foreground')) {
+  throw new Error('Benchmarks require foreground approval. Run npm run bench -- --foreground for comparable timing.');
+}
+
 const realMod = realResources && process.env.BENCH_MOD_DIR;
 const realContent = realMod && await optionalCheck('real-project benchmark', async () => {
   const content = await gameContent(process.env.CELESTE_CONTENT_DIR);

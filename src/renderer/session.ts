@@ -177,6 +177,7 @@ export class LanguageSession {
       throw new Error('Use New ID to add a dialogue header.');
     }
     const end = this.projection(id);
+    if (end.text === expected) return;
     const fallback = this.document.text.match(newline)?.[0] ?? '\n';
     const changes = edits.map(edit => {
       const consumed = end.breaks.filter(line => line.position >= edit.from && line.position < edit.to);

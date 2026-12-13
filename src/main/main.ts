@@ -12,6 +12,9 @@ import type {Preferences, ProjectPaths} from '../shared.ts';
 import type {PreviewContext} from '../core/dialogue.ts';
 import {parseUiScale} from '../ui-scale.ts';
 
+const backgroundTest = process.env.CELESTE_SMOKE_BACKGROUND === '1';
+if (backgroundTest && process.platform === 'darwin') app.setActivationPolicy('prohibited');
+
 const page = join(__dirname, 'index.html');
 const pageUrl = pathToFileURL(page).href;
 let window: BrowserWindow | undefined;
@@ -113,6 +116,7 @@ function updateMenu() {
 function createWindow() {
   const icon = nativeImage.createFromPath(join(__dirname, 'app-icon.png'));
   const main = new BrowserWindow({
+    show: !backgroundTest,
     width: 1380, height: 900, minWidth: 850, minHeight: 570, icon, backgroundColor: activeTheme().colors.bg,
     title: t('Celeste Dialogue Editor'),
     webPreferences: {preload: join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false},

@@ -12,8 +12,8 @@ import {commandSource} from './widgets.ts';
 export type ReferenceLibrary = {project: ProjectInfo; context: PreviewContext;
   load(): {language: Language; entries: ReferenceEntry[]}};
 
-export function ReferencePicker({library, initial = '', close, apply, remove}: {
-  library?: ReferenceLibrary; initial?: string; close: () => void; apply: (source: string) => void; remove?: () => void;
+export function ReferencePicker({library, initial = '', original, close, apply, remove}: {
+  library?: ReferenceLibrary; initial?: string; original?: string; close: () => void; apply: (source: string) => void; remove?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -44,7 +44,7 @@ export function ReferencePicker({library, initial = '', close, apply, remove}: {
   const chosen = visible.find(item => item.id.toLowerCase() === selected.toLowerCase());
   const exact = visible.find(item => item.id.toLowerCase() === search);
   const value = chosen?.id ?? exact?.id ?? (!visible.length && !source ? query.trim() || initial : '');
-  const command = commandSource({kind: 'reference', value});
+  const command = commandSource({kind: 'reference', value}, original);
   const target = hovered || chosen?.id || exact?.id;
   const project = library?.project;
   const [previewRequested, setPreviewRequested] = useState(Boolean(initial));
@@ -94,7 +94,7 @@ export function ReferencePicker({library, initial = '', close, apply, remove}: {
   }
 
   function choose(id: string) {
-    const raw = commandSource({kind: 'reference', value: id});
+    const raw = commandSource({kind: 'reference', value: id}, original);
     if (raw) apply(raw);
   }
 

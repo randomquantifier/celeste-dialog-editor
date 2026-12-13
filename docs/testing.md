@@ -5,12 +5,19 @@ Install Node.js 24 or later and run `npm ci`. The routine suites generate their 
 | Command | Coverage and prerequisites |
 | --- | --- |
 | `npm run check` and `npm test` | TypeScript and portable Node tests. Optional real-resource tests skip by default. |
-| `npm run smoke` | Electron/Chromium regression tests. Requires an interactive desktop and loopback DevTools. Covers rendered preview, editing, CJK input, navigation, theme changes, and saves against generated mods. |
-| `npm run bench` | Electron/Chromium synthetic typing and preview benchmarks. Same desktop prerequisites as smoke. |
-| `npm run test:tauri` | Builds and runs an ad hoc-signed **test-only** Tauri app on macOS 14+. Requires Rust, the Xcode command-line tools, and a logged-in desktop session. Exercises packaged WKWebView rendering, Problems, bilingual navigation, quick fixes, history, save and reopen, and profile isolation. The shortcut checks post synthetic key events to the test application's AppKit queue and separately exercise the native File menu's key-equivalent lookup. Physical keyboard input, native mouse gestures, and the system clipboard remain manual acceptance checks. |
+| `npm run smoke` | Hidden Electron/Chromium regression suite. Requires a desktop session and loopback DevTools. Uses target-local input and focus emulation. |
+| `npm run test:tauri` | Hidden packaged WKWebView checks for unchanged property edits, undo/redo, font sources and generation. Requires macOS 14+, Rust, Xcode command-line tools and a logged-in desktop session. |
+| `npm run test:tauri -- --foreground` | Full packaged suite. Adds AppKit shortcuts and menus, cancellation and discard, project editing, restart, Problems, bilingual navigation, Unicode focus and optional font lab checks. |
+| `npm run bench -- --foreground` | Visible Chromium benchmark. Timing runs require foreground scheduling. |
 | `npm run build:tauri` then `cargo test --locked --manifest-path src-tauri/Cargo.toml` | Native unit tests. Use the platform Rust dependencies in the [desktop workflow](../.github/workflows/desktop.yml). On a clean checkout, generate notice resources with `node scripts/bundle-notices.mjs <rust-target>` when required by the Tauri build configuration. |
 
 Native builds also require CMake 3.16 or newer and the target C compiler. `npm run build:tauri` prepares the pinned FreeType source archive before compiling the renderer. To prepare from an existing copy, set `CELESTE_FREETYPE_ARCHIVE` to the archive path and run `npm run prepare:freetype`. The cached archive is verified by SHA-256 and Cargo builds it without fetching source. Native font tests use the [geometric outlines](../src-tauri/tests/fixtures/fontgen/README.md) checked into the repository. They do not need the Python lab environment, a font download, or an installed game.
+
+## Foreground work
+
+Run builds, unit tests and compatible desktop tests in the background. For stabilization work, ask for approval once before a batch of visible tests. The foreground Tauri command keeps compatible cases hidden. Native key equivalents, window exit sheets and focused Visual caret checks need an active app. The project scenario mixes these with edits that its restart check depends on, so they run together. AppKit events are posted to the disposable application’s queue. Physical gestures, IME and system clipboard behavior remain manual checks.
+
+The Electron smoke suite uses a hidden window by default. For an approved visible reproduction use `npm run smoke -- --foreground`. The benchmark refuses to launch without `--foreground`. Never substitute hidden timings for the visible baseline. Leave review bundles unopened for manual acceptance.
 
 ## Profiles and cleanup
 
@@ -57,10 +64,10 @@ CELESTE_TEST_REAL=1 CELESTE_TEST_PINNED_CHINESE=1 \
 
 ## Benchmark and artifact options
 
-- `BENCH_EFFECTS=1 npm run bench` adds a synthetic entry with size, Wave, case shift and full obfuscation. It records paint times, unique drawn canvas tiles, typing latency and editor mutations during animation.
+- `BENCH_EFFECTS=1 npm run bench -- --foreground` adds a synthetic entry with size, Wave, case shift and full obfuscation. It records paint times, unique drawn canvas tiles, typing latency and editor mutations during animation.
 - `BENCH_IDS` controls the synthetic entry count, with 2,000 as the default. `BENCH_STRESS=1` adds the generated-project edit, save, and switch stress case. Use at least 100 entries.
 - `BENCH_PROBLEMS=open` measures with Problems visible. `BENCH_PROBLEMS=scan` adds punctuation to the generated entries and exercises scanning, virtual rows, and cancellation. `BENCH_WARNING_FIXTURE=1` adds the same warnings without opening Problems.
-- `CELESTE_PROFILE=1 npm run bench` uses the profiling Electron renderer. Run `npm run build` afterward to restore the standard development renderer.
+- `CELESTE_PROFILE=1 npm run bench -- --foreground` uses the profiling Electron renderer. Run `npm run build` afterward to restore the standard development renderer.
 - `CELESTE_EDITOR_SCREENSHOT`, `CELESTE_PROBLEMS_SCREENSHOT`, and `BENCH_CPU_PROFILE` retain output at the explicitly supplied paths. Benchmark JSON goes to stdout.
 
 ## Opt-in installed-game and real-mod checks
@@ -71,7 +78,7 @@ Set `CELESTE_TEST_REAL=1` to enable external resource checks. With it unset, rou
 | --- | --- |
 | `npm test` | `CELESTE_DIALOG_DIR` selects a corpus containing ten dialogue files, corresponding `.export` files, and `Fonts` definitions. `CELESTE_CONTENT_DIR` selects the game installation or Content for the vanilla atlases and the CanvasContest, LuckyHelper, and Soupeline64 checks in the adjacent Mods directory. Each check preflights its own inputs. |
 | `npm run smoke` | Runs synthetic coverage first. For the real ZIP branch, set `CELESTE_CONTENT_DIR` and `CELESTE_REAL_MOD_ZIP` to the Secret Santa archive. This branch requires `unzip`, its expected English IDs, and installed dependencies for the portrait check. For the installed-mod branch, set `CELESTE_CONTENT_DIR` and `CELESTE_REAL_MODS_DIR` containing `vividabyss_II (3)` and `stroll_111`. |
-| `npm run bench` | Set `BENCH_MOD_DIR` to an unpacked project and `CELESTE_CONTENT_DIR` to the game. `BENCH_SHORT_ID` defaults to the first entry and `BENCH_LONG_ID` to the documented Secret Santa cutscene. Override the latter for other projects. The real-project run types into unsaved buffers. Synthetic save stress stays disabled. |
+| `npm run bench -- --foreground` | Set `BENCH_MOD_DIR` to an unpacked project and `CELESTE_CONTENT_DIR` to the game. `BENCH_SHORT_ID` defaults to the first entry and `BENCH_LONG_ID` to the documented Secret Santa cutscene. Override the latter for other projects. The real-project run types into unsaved buffers. Synthetic save stress stays disabled. |
 | `node tests/resource-parity.mjs CONTENT UNPACKED_MOD [EXTRA ...]` | Requires Git, Cargo, and the pinned Electron checkout with dependencies installed. `CELESTE_ELECTRON_BASELINE` overrides `../celeste-dialog-gui`, and `CELESTE_PARITY_RUNS` controls the sample count. This compares read-only discovery, language frames, and asset hashes. |
 
 For example, the following runs the optional compatibility tests with both asset inputs.

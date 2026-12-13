@@ -1,4 +1,5 @@
 import type {PageBoundary, Origin, Score, SourcePosition} from '../core/dialogue.ts';
+import {decimalFloat, dialogueId, portraitArgument, portraitOptions, referenceTarget} from '../core/dialogue-syntax.ts';
 import {commands} from './format.ts';
 import type {Command} from './format.ts';
 
@@ -75,14 +76,15 @@ export function widgetProperties(raw: string): Properties {
   const tagged = raw.startsWith('[');
   const text = raw.slice(1, -1).trim();
   const [name, ...args] = text.split(/\s+/);
-  if ((tagged || name === 'portrait') ) {
+  if (tagged || name === 'portrait') {
     const values = tagged ? [name, ...args] : args;
-    const options = values.filter(part => ['flip', 'upsidedown', 'pop'].includes(part));
-    const [value = '', expression = 'normal'] = values.filter(part => !options.includes(part) && part !== 'left' && part !== 'right');
+    const options = values.filter(part => portraitOptions.includes(part));
+    const [value = '', expression = 'normal'] = values.filter(portraitArgument);
     return {kind: 'portrait', value, expression, side: values.includes('right') ? 'right' : 'left', options};
   }
-  if (name.startsWith('+')) return {kind: 'reference', value: (name.slice(1) + ' ' + args.join(' ')).trim()};
-  if (name && Number.isFinite(Number(name))) return {kind: 'wait', value: name};
+  const target = referenceTarget(raw);
+  if (target !== undefined) return {kind: 'reference', value: target};
+  if (decimalFloat.test(name)) return {kind: 'wait', value: name};
   if (name === 'trigger' || name === 'silent_trigger') return {
     kind: 'trigger', value: args[0] ?? '0', label: text.replace(/^\S+\s*\S*\s*/, ''), silent: name === 'silent_trigger',
   };
@@ -92,17 +94,85 @@ export function widgetProperties(raw: string): Properties {
   return {kind: 'boundary', value: name};
 }
 
+// Existing commands may have omitted defaults, interleaved flags or extra mod arguments.
+// Keep their separators and change only the fields controlled by the popover.
+function editPortrait(raw: string, before: Properties, next: Properties) {
+  const add: string[] = [];
+  const options = next.options ?? [];
+  let argument = 0;
+  let hasSide = false;
+  const body = raw.slice(1, -1).replace(/(\s*)(\S+)/g, (token, space, part, offset) => {
+    if (!offset && raw.startsWith('{')) return token;
+    if (part === 'left' || part === 'right') {
+      hasSide = true;
+      return next.side === before.side ? token : space + next.side;
+    }
+    if (portraitOptions.includes(part)) return options.includes(part) ? token : '';
+    argument++;
+    if (argument === 1 && next.value.toLowerCase() !== before.value.toLowerCase()) return space + next.value;
+    if (argument === 2 && next.expression !== before.expression) return space + next.expression;
+    return token;
+  });
+  if (!hasSide && next.side !== before.side) add.push(next.side!);
+  if (argument < 2 && next.expression !== before.expression) add.push(next.expression!);
+  for (const option of options) {
+    if (portraitOptions.includes(option) && !before.options?.includes(option)) add.push(option);
+  }
+  const end = body.trimEnd().length;
+  return raw[0] + body.slice(0, end) + (add.length ? ' ' + add.join(' ') : '') + body.slice(end) + raw.at(-1);
+}
+
 export function commandSource(properties: Properties, original = ''): string | undefined {
+  if (!original) return newCommand(properties);
+  const before = widgetProperties(original);
+  const {kind, value} = properties;
+  if (kind !== before.kind) return;
+  if (kind === 'boundary') return original;
+  if (kind === 'portrait') {
+    if (value !== before.value && !/^[\w-]+$/.test(value)) return;
+    if (properties.expression !== before.expression && !/^[\w-]+$/.test(properties.expression ?? '')) return;
+    return editPortrait(original, before, properties);
+  }
+  if (kind === 'reference') {
+    if (value.toLowerCase() === before.value.toLowerCase()) return original;
+    if (!dialogueId.test(value)) return;
+    const start = before.value ? original.indexOf(before.value, 2) : original.length - 1;
+    return original.slice(0, start) + value + original.slice(start + before.value.length);
+  }
+  const changed = value !== before.value && !(['wait', 'space', 'trigger'].includes(kind) &&
+    value.trim() && Number(value) === Number(before.value));
+  const labelChanged = kind === 'trigger' && properties.label !== before.label;
+  const silentChanged = kind === 'trigger' && properties.silent !== before.silent;
+  if (!changed && !labelChanged && !silentChanged) return original;
+  if (!newCommand(properties)) return;
+  if (kind === 'wait') return original.replace(/[^\s{}]+/, value);
+  let body = original.slice(1, -1);
+  if (silentChanged) body = body.replace(/\S+/, properties.silent ? 'silent_trigger' : 'trigger');
+  const parts = [...body.matchAll(/\S+/g)];
+  const argument = parts[1];
+  if (labelChanged) {
+    const start = parts[2]?.index ?? body.trimEnd().length;
+    const label = properties.label ?? '';
+    body = body.slice(0, start) + (!parts[2] && label ? ' ' : '') + label + body.slice(body.trimEnd().length);
+  }
+  if (changed || (!argument && labelChanged)) {
+    const start = argument?.index ?? parts[0].index + parts[0][0].length;
+    body = body.slice(0, start) + (argument ? '' : ' ') + value + body.slice(start + (argument?.[0].length ?? 0));
+  }
+  return '{' + body + '}';
+}
+
+function newCommand(properties: Properties): string | undefined {
   const {kind, value} = properties;
   if (!value.trim() || /[{}\[\]\n\r]/.test(value)) return;
   if (kind === 'portrait') {
     if (value.toLowerCase() === 'none') return '{portrait none}';
     if (!/^[\w-]+$/.test(value) || !/^[\w-]+$/.test(properties.expression ?? 'normal')) return;
     const contents = [value, properties.side === 'right' ? 'right' : 'left', properties.expression ?? 'normal',
-      ...((properties.options ?? []).filter(part => ['flip', 'upsidedown', 'pop'].includes(part)))].join(' ');
-    return original.startsWith('{portrait') ? '{portrait ' + contents + '}' : '[' + contents + ']';
+      ...((properties.options ?? []).filter(part => portraitOptions.includes(part)))].join(' ');
+    return '[' + contents + ']';
   }
-  if (kind === 'reference' && /^[\p{L}\p{M}\p{Nd}\p{Pc}]+$/u.test(value)) return '{+' + value + '}';
+  if (kind === 'reference' && dialogueId.test(value)) return '{+' + value + '}';
   if (kind === 'wait' && Number.isFinite(Number(value)) && Number(value) >= 0) return '{' + Number(value) + '}';
   if (kind === 'trigger' && /^\d+$/.test(value) && !/[{}\r\n]/.test(properties.label ?? '')) {
     return '{' + (properties.silent ? 'silent_trigger ' : 'trigger ') + value + (properties.label ? ' ' + properties.label : '') + '}';

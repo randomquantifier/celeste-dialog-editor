@@ -55,11 +55,12 @@ export function WidgetEditor({selection, library, references, close}: {
   function commit(insert?: string) {
     if (!view.dom.isConnected || view.state.sliceDoc(edit.from, edit.to) !== edit.raw) {close(); return;}
     if (insert === undefined) {setError('Enter a valid command value.'); return;}
+    if (insert === edit.raw) {close(); view.focus(); return;}
     visualTransaction(view, [{from: edit.from, to: edit.to, insert}], {from: edit.from, to: edit.from + insert.length}, 'input.command');
     close();
   }
 
-  if (properties.kind === 'reference') return <ReferencePicker library={references} initial={properties.value}
+  if (properties.kind === 'reference') return <ReferencePicker library={references} initial={properties.value} original={edit.raw}
     close={() => {close(); requestAnimationFrame(() => {if (view.dom.isConnected) view.focus();});}} apply={commit} remove={() => commit('')} />;
 
   const icon = iconForCommand(edit.raw);

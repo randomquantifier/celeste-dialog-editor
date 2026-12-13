@@ -1,6 +1,6 @@
 import type {ReplacementIssue} from './text-substitution.ts';
 import {splitOffsets} from './dialogue.ts';
-import {reportsMissingGlyph} from './dialogue-syntax.ts';
+import {referenceTarget, reportsMissingGlyph} from './dialogue-syntax.ts';
 import type {Language} from './dialogue.ts';
 import type {SourceSpan} from './document.ts';
 
@@ -73,7 +73,7 @@ export function visitDialogueGlyphs(language: Language, id: string, emoji: Glyph
         let close = index + 1;
         while (close < parts.length && parts[close].text !== '}') close++;
         if (close === parts.length) break;
-        const target = /^\{\+\s*(.*?)\}$/.exec(text.slice(part.from, parts[close].to))?.[1]?.toLowerCase();
+        const target = referenceTarget(text.slice(part.from, parts[close].to))?.toLowerCase();
         if (target) {
           references.add(target);
           const first = entry.origins[part.from].source;

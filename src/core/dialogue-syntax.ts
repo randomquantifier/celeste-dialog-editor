@@ -22,7 +22,21 @@ export function* authoredDialogueLines(body: string) {
   }
 }
 
-const decimalFloat = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+// Expansion runs before general command parsing. The plus must touch the opening brace.
+// Keep malformed inserts for the compiler's unresolved-reference diagnostics.
+export const dialogueInsert = /\{\+\s*.*?\}/g;
+export const dialogueId = /^[\p{L}\p{M}\p{Nd}\p{Pc}]+$/u;
+export function referenceTarget(raw: string) {
+  if (!raw.startsWith('{+') || !raw.endsWith('}')) return;
+  const target = raw.slice(2, -1).trimStart();
+  const id = target.trimEnd();
+  return dialogueId.test(id) ? id : target;
+}
+
+export const portraitOptions = ['flip', 'upsidedown', 'pop'];
+export const portraitArgument = (part: string) => part !== 'left' && part !== 'right' && !portraitOptions.includes(part);
+
+export const decimalFloat = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
 
 // Bits & Bolts uses invariant Single.TryParse and assigns the out parameter even on failure.
 export function textScale(argument?: string, extent = 1688): {value: number; issue?: 'scale-number' | 'scale-range'} {

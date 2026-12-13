@@ -1,4 +1,4 @@
-import {obfuscation, textScale} from '../core/dialogue-syntax.ts';
+import {decimalFloat, obfuscation, referenceTarget, textScale} from '../core/dialogue-syntax.ts';
 import type {Text} from '@codemirror/state';
 export const effects = ['wave', 'shake', 'impact', 'size', 'color', 'speed', 'obfuscate', 'caseshift'] as const;
 export type Effect = typeof effects[number];
@@ -65,11 +65,10 @@ type FormatTag = {effect: Effect; value: Value};
 export type Command = {from: number; to: number; raw: string; format?: FormatTag; widget?: string; comment?: boolean};
 export const switches = {wave: '~', shake: '*', impact: '!', size: 'big', caseshift: 'femto_caseshift'} as const;
 const aliases: Record<string, string> = {red: 'ff0000', green: '008000', blue: '0000ff'};
-const numberSyntax = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
 const baseline: Style = {wave: false, shake: false, impact: false, size: false, color: [], speed: '', obfuscate: '', caseshift: false};
 
 export function commands(source: string): Command[] {
-  return [...source.matchAll(/(?<=\n)[\t ]*#.*$|\[([^\[\\\]\n]*(?:\\.[^\]\\\n]*)*)\]|\{([^{}\n]*)\}/gm)].map(match => {
+  return [...source.matchAll(/(?<=\n)[^\S\r\n]*#.*$|\[([^\[\\\]\n]*(?:\\.[^\]\\\n]*)*)\]|\{([^{}\n]*)\}/gm)].map(match => {
     const raw = match[0];
     const token: Command = {from: match.index, to: match.index + raw.length, raw};
     if (raw.trimStart().startsWith('#')) return {...token, comment: true};
@@ -94,10 +93,11 @@ export function commands(source: string): Command[] {
     if (name === '/>>' || name === '>>') {
       return {...token, format: {effect: 'speed', value: name === '>>' && Number(args[0]) > 0 ? String(Number(args[0])) : ''}};
     }
-    if (numberSyntax.test(name)) return {...token, widget: name + ' s'};
+    const target = referenceTarget(raw);
+    if (target !== undefined) return {...token, widget: '↗ ' + target};
+    if (decimalFloat.test(name)) return {...token, widget: name + ' s'};
     if (name === 'n') return {...token, widget: 'Line break'};
     if (name === 'break') return {...token, widget: 'Page break'};
-    if (name.startsWith('+')) return {...token, widget: '↗ ' + (name.slice(1) || args.join(' '))};
     if (['portrait', 'left', 'right', 'anchor', 'savedata', 'trigger', 'silent_trigger', 's'].includes(name)) {
       const label = name === 's' ? 'Space' : name === 'silent_trigger' ? 'Silent trigger' : name[0].toUpperCase() + name.slice(1);
       return {...token, widget: label + (args.length ? ' ' + (name.endsWith('trigger') ? args[0] : args.join(' ')) : '')};
@@ -192,6 +192,7 @@ export function planFormat(source: string, anchor: number, head: number, effect:
   const active = states.every(style => effect === 'obfuscate' && requested === undefined
     ? Boolean(style.obfuscate) : valueAt(style, effect) === enabled);
   const value = requested === disabled || (toggle && active) ? disabled : enabled;
+  if (!toggle && states.every(style => valueAt(style, effect) === value)) return;
   // Absorb touching tags of the same effect so applying and clearing a whole span leaves clean source.
   const left = analysis.tokens.find(token => token.to === from && token.format?.effect === effect);
   const right = analysis.tokens.find(token => token.from === to && token.format?.effect === effect);
@@ -204,6 +205,22 @@ export function planFormat(source: string, anchor: number, head: number, effect:
   const prefix = transition(effect, before, target);
   const suffix = transition(effect, target, after);
   const removed = analysis.tokens.filter(token => token.from >= from && token.to <= to && token.format?.effect === effect);
+  // A single bracketed value can be edited in place without regenerating either tag.
+  if (!empty && left?.format?.value && right && !right.format?.value && removed.length === 2 &&
+      prefix && suffix && typeof value === 'string' && value) {
+    const parameter = effect === 'color' ? /^\{\s*#\s*([^\s}]+)/
+      : /^\{\s*(?:>>|\^|femto_obfuscated)\s+([^\s}]+)/;
+    const match = parameter.exec(left.raw);
+    const [number, pool] = value.split(' ');
+    if (match && (effect !== 'obfuscate' || pool === String(left.format?.value).split(' ')[1])) {
+      const insert = effect === 'color' ? value.slice(1) : number;
+      const at = left.from + match[0].length - match[1].length;
+      const delta = insert.length - match[1].length;
+      const start = left.to + delta, end = right.from + delta;
+      return {changes: [{from: at, to: at + match[1].length, insert}],
+        anchor: anchor > head ? end : start, head: anchor > head ? start : end};
+    }
+  }
   const changes: {from: number; to: number; insert: string}[] = [];
   if (prefix || (empty && from === to && suffix)) changes.push({from, to: from, insert: prefix + (empty && from === to ? suffix : '')});
   for (const token of removed) changes.push({from: token.from, to: token.to, insert: ''});

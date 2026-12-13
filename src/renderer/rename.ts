@@ -1,4 +1,4 @@
-import {sourceLines} from '../core/document.ts';
+import {authoredDialogueLines, dialogueInsert, referenceTarget} from '../core/dialogue-syntax.ts';
 import type {DialogueDocument, TextEdit} from '../core/document.ts';
 import {validateNewId} from './session.ts';
 import type {LanguageSession} from './session.ts';
@@ -27,12 +27,12 @@ export function findReferences(session: LanguageSession, id: string, replacement
   const references: TextEdit[] = [];
   for (const entry of session.entries()) {
     const body = session.projection(entry.id);
-    for (const line of sourceLines(body.raw)) {
-      if (line.text.trimStart().startsWith('#')) continue;
-      for (const match of line.text.matchAll(/\{\+([\t ]*)([\p{L}\p{M}\p{Nd}\p{Pc}]+)[\t ]*\}/gu)) {
-        if (match[2].toLowerCase() !== key) continue;
-        const from = body.from + line.from + match.index + 2 + match[1].length;
-        references.push({from, to: from + match[2].length, text: replacement});
+    for (const line of authoredDialogueLines(body.raw)) {
+      for (const match of line.text.matchAll(dialogueInsert)) {
+        const target = referenceTarget(match[0]);
+        if (target?.toLowerCase() !== key) continue;
+        const from = body.from + line.from + match.index + match[0].indexOf(target, 2);
+        references.push({from, to: from + target.length, text: replacement});
       }
     }
   }

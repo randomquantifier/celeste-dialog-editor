@@ -8,7 +8,8 @@ import type {ViewUpdate} from '@codemirror/view';
 import {useLayoutEffect, useMemo, useRef, useState} from 'react';
 import type {RefObject} from 'react';
 import type {LanguageSession} from './session.ts';
-import {defaultShortcuts, effects, planFormat} from './format.ts';
+import {referenceTarget} from '../core/dialogue-syntax.ts';
+import {commands, defaultShortcuts, effects, planFormat} from './format.ts';
 import type {Effect, Shortcuts} from './format.ts';
 import {ColorPicker} from './color-picker.tsx';
 import type {AttributeColor} from './attributes.ts';
@@ -27,15 +28,23 @@ const marks = {
   flow: Decoration.mark({class: 'dialogue-flow'}),
 };
 
+function commandMark(token: string) {
+  if (token.startsWith('[')) return marks.portrait;
+  if (referenceTarget(token) !== undefined || /^\{savedata\b/i.test(token)) return marks.reference;
+  if (/^\{(?:n|break|(?:silent_)?trigger\b|anchor\b|[.\d])/i.test(token)) return marks.flow;
+  return marks.command;
+}
+
 const matcher = new MatchDecorator({
-  regexp: /^[\t ]*#.*$|\[[^\]\r\n]+\]|\{[^}\r\n]*\}/g,
-  decoration: match => {
-    const token = match[0].trimStart();
-    if (token.startsWith('#')) return marks.comment;
-    if (token.startsWith('[')) return marks.portrait;
-    if (/^\{(?:\+|savedata\b)/i.test(token)) return marks.reference;
-    if (/^\{(?:n|break|(?:silent_)?trigger\b|anchor\b|[.\d])/i.test(token)) return marks.flow;
-    return marks.command;
+  regexp: /^[^\S\r\n]*#.*$|\[[^\]\r\n]+\]|\{[^}\r\n]*\}/g,
+  decorate(add, from, to, match) {
+    const token = match[0];
+    if (!token.trimStart().startsWith('#')) add(from, to, commandMark(token));
+    else if (from > 0) add(from, to, marks.comment);
+    else {
+      // The first line follows ID=, so a leading # there is literal dialogue.
+      for (const item of commands(token)) add(item.from, item.to, commandMark(item.raw));
+    }
   },
 });
 
@@ -119,6 +128,7 @@ function formatRange(view: EditorView, anchor: number, head: number, effect: Eff
 export function insertCommand(view: EditorView, source: string) {
   if (view.composing || view.compositionStarted) return;
   const {from, to} = view.state.selection.main;
+  if (view.state.sliceDoc(from, to) === source) {view.focus(); return;}
   view.dispatch({changes: {from, to, insert: source}, selection: {anchor: from + source.length},
     annotations: [Transaction.userEvent.of('input.command'), isolateHistory.of('full')], scrollIntoView: true});
   view.focus();

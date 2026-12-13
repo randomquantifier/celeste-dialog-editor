@@ -1,7 +1,7 @@
 import type {Substitution} from './text-substitution.ts';
 import {DialogueDocument} from './document.ts';
 import type {Entry, SourceSpan} from './document.ts';
-import {authoredDialogueLines, languageHeaders, portraitShorthand, reportsMissingGlyph, textScale, obfuscation} from './dialogue-syntax.ts';
+import {decimalFloat, dialogueInsert, portraitArgument, referenceTarget, authoredDialogueLines, languageHeaders, portraitShorthand, reportsMissingGlyph, textScale, obfuscation} from './dialogue-syntax.ts';
 
 export type Expansion = {kind: 'insert' | 'runtime'; name: string; source: SourceSpan};
 export type Origin = {source: SourceSpan; via: readonly Expansion[]; sourceLineBreak?: boolean};
@@ -187,8 +187,8 @@ function expandEntry(language: Language, id: string, diagnostics: Set<string>): 
       return source ? repeated('[XXX]', {source, via}) : emptyText();
     }
     const value = via.length ? {text: entry.text, origins: entry.origins.map(origin => ({...origin, via}))} : entry;
-    return replaceMapped(value, /\{\+\s*(.*?)\}/g, (match, origin) => {
-      const target = match[1].toLowerCase();
+    return replaceMapped(value, dialogueInsert, (match, origin) => {
+      const target = referenceTarget(match[0])!.toLowerCase();
       return expand(target, [...parents, key], [...via, {kind: 'insert', name: target, source: origin.source}]);
     });
   }
@@ -542,7 +542,7 @@ export function compile(language: Language, id: string, font: Font,
     if (command !== 'savedata' && command !== 'break') {
       sourcePositions.push({page: pages.length - 1, time, origin});
     }
-    if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(command)) {
+    if (decimalFloat.test(command)) {
       talk(false);
       wait(Number(command));
       continue;
@@ -593,8 +593,7 @@ export function compile(language: Language, id: string, font: Font,
       case '/>>': delay = 0.01; break;
       case 's': x += 5 * (args[0] === undefined ? 1 : Number.parseInt(args[0]) || 0); break;
       case 'portrait': {
-        const flags = ['left', 'right', 'flip', 'upsidedown', 'pop'];
-        const [sprite, expression = 'normal'] = args.filter(arg => !flags.includes(arg));
+        const [sprite, expression = 'normal'] = args.filter(portraitArgument);
         if (!sprite || sprite === 'none') setPortrait(null);
         else {
           const right = args.includes('right');

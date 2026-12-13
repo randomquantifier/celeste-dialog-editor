@@ -153,8 +153,8 @@ test('Visual formatting edits speed across effects and clears a nested color wit
   const from = source.indexOf('b{');
   const to = source.indexOf('f{') + 1;
   const changeSpeed = value => apply(source, planFormat(source, from, to, 'speed', value, false).changes);
-  // The live formatter writes the equivalent {>>} reset.
-  assert.equal(changeSpeed('0.5'), source.replace('{>> 2}', '{>> 0.5}').replace('{/>>}', '{>>}'));
+  // Editing the multiplier leaves the authored reset untouched.
+  assert.equal(changeSpeed('0.5'), source.replace('{>> 2}', '{>> 0.5}'));
   assert.equal(changeSpeed(''), source.replace('{>> 2}', '').replace('{/>>}', ''));
 
   const blue = textRuns(source).find(run => run.attributes.color === '#0000ff');

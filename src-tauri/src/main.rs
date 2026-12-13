@@ -748,6 +748,15 @@ fn create_window(app: &AppHandle) -> tauri::Result<()> {
     let builder = builder
         .incognito(true)
         .initialization_script(functional_test::script());
+    #[cfg(all(feature = "functional-test", target_os = "macos"))]
+    let builder = if functional_test::foreground() {
+        builder
+    } else {
+        builder
+            .visible(false)
+            .focused(false)
+            .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+    };
     let window = builder.build()?;
     window.set_zoom(scale as f64 / 100.0)?;
     #[cfg(feature = "functional-test")]
@@ -763,7 +772,10 @@ fn main() {
         functional_test::configure(&mut context);
         context
     };
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(all(feature = "functional-test", target_os = "macos"))]
+    let builder = builder.activate_ignoring_other_apps(functional_test::foreground());
+    builder
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let file = app.path().app_data_dir()?.join("editor-preferences.json");

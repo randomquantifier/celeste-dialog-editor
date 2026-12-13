@@ -106,6 +106,35 @@
       window.__celesteFunctionalResult = {ok: true, phase: 'font preset registry, disposable cache, and download isolation'};
       return;
     }
+    if (window.__celesteTestFidelity) {
+      const editor = await until(view, 'Open generated dialogue');
+      const saved = editor.state.doc;
+      document.querySelectorAll('.segmented button')[1].click();
+      async function applyWait() {
+        const button = await until(() => $('button[aria-label="Edit .50 s"]'), 'Wait chip');
+        button.click();
+        const submit = await until(() => $('.widget-actions button[type=submit]'), 'Wait properties');
+        submit.click();
+        await until(() => !$('.widget-popover'), 'Close properties');
+      }
+      await applyWait();
+      check(editor.state.doc === saved && !window.hasUnsavedChanges(), 'Apply changed a clean draft');
+      $('.command-widget[title="{+ second }"] .command-menu').click();
+      const applyReference = await until(() => $('.reference-picker[open] button[type=submit]:enabled'), 'Reference properties');
+      applyReference.click();
+      await until(() => !$('.reference-picker[open]'), 'Close reference picker');
+      check(editor.state.doc === saved && !window.hasUnsavedChanges(), 'Reference picker normalized spacing or case');
+      editor.dispatch({changes: {from: 5, insert: '!'}});
+      const draft = editor.state.doc;
+      await applyWait();
+      check(editor.state.doc === draft && window.hasUnsavedChanges(), 'Apply changed a dirty draft');
+      history('z');
+      await until(() => editor.state.doc.eq(saved) && !window.hasUnsavedChanges(), 'One undo restores the saved source');
+      history('Z');
+      await until(() => editor.state.doc.eq(draft), 'Redo restores only the authored edit');
+      window.__celesteFunctionalResult = {ok: true, phase: 'unchanged properties preserve source, dirty state and history'};
+      return;
+    }
     if (window.__celesteTestFontGenerator) {
       const fonts = await until(() => window.editor?.fontSources, 'Font Generator bridge is ready');
       const nativeGenerate = fonts.generate;

@@ -50,6 +50,7 @@ async function eventually(check, error) {
   throw new Error(typeof error === 'function' ? await error() : error);
 }
 
+const foreground = process.argv.includes('--foreground');
 async function launch(expected = 'MOD_FIRST') {
   let log = '';
   // Keep the render clock running when the test window is occluded by the desktop.
@@ -57,7 +58,7 @@ async function launch(expected = 'MOD_FIRST') {
     '--disable-renderer-backgrounding', '--disable-background-timer-throttling',
     '--user-data-dir=' + profile, process.cwd(),
     ...(process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])],
-    {stdio: ['ignore', 'ignore', 'pipe']});
+    {stdio: ['ignore', 'ignore', 'pipe'], env: {...process.env, CELESTE_SMOKE_BACKGROUND: foreground ? '0' : '1'}});
   launchError = undefined;
   processHandle.on('error', error => {launchError = error;});
   closed = processClosed(processHandle);
@@ -98,7 +99,8 @@ async function launch(expected = 'MOD_FIRST') {
     socket.send(JSON.stringify({id, method, params}));
   });
   await call('Runtime.enable');
-  await call('Page.bringToFront');
+  if (foreground) await call('Page.bringToFront');
+  else await call('Emulation.setFocusEmulationEnabled', {enabled: true});
   const evaluate = async expression => {
     const result = await call('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
     if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
