@@ -3,7 +3,7 @@ import {spawn, execFileSync} from 'node:child_process';
 import {lstat, mkdir, readFile, realpath, rm, rmdir, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {addFixtureFont, addFontCompatibilityFixture, addFontGeneratorFixture, addFontLabFixture, createContent, createMod} from './support/fixtures.mjs';
+import {addFixtureFont, addFontCompatibilityFixture, addFontGeneratorFixture, addFontLabFixture, benchmarkDialogue, createContent, createMod} from './support/fixtures.mjs';
 import {processClosed, stopProcess, withTestDirectory} from './support/process.mjs';
 import {optionalCheck, readable} from './support/real-resources.mjs';
 
@@ -12,6 +12,8 @@ if (process.platform !== 'darwin') {
   process.exit(0);
 }
 const foreground = process.argv.includes('--foreground');
+const probe = process.argv.includes('--background-probe');
+if (probe && foreground) throw new Error('The background probe cannot run with --foreground.');
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const target = process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
 const targetDir = resolve(repo, process.env.CELESTE_TAURI_TEST_TARGET_DIR || 'src-tauri/target/functional-test');
@@ -29,33 +31,36 @@ const encode = text => Buffer.concat([Buffer.from([255, 254]), Buffer.from(text.
 
 async function run(root, phase = 'project', exit) {
   const env = {...process.env, CELESTE_FUNCTIONAL_TEST_ROOT: root};
-  if (foreground && !['font-sources', 'fidelity', 'font-generator'].includes(phase)) env.CELESTE_TEST_FOREGROUND = '1';
-  else delete env.CELESTE_TEST_FOREGROUND;
   if (exit) env.CELESTE_TEST_EXIT = exit;
   else delete env.CELESTE_TEST_EXIT;
-  if (phase === 'fidelity') env.CELESTE_TEST_FIDELITY = '1';
-  else delete env.CELESTE_TEST_FIDELITY;
-  delete env.CELESTE_FUNCTIONAL_TEST_RESTART;
-  delete env.CELESTE_FUNCTIONAL_TEST_EMPTY;
-  delete env.CELESTE_FUNCTIONAL_TEST_FONTS;
-  delete env.CELESTE_FUNCTIONAL_TEST_FONT_LAB;
-  delete env.CELESTE_FUNCTIONAL_TEST_FONT_SOURCES;
-  delete env.CELESTE_FUNCTIONAL_TEST_FONT_GENERATOR;
+  // The probe needs the same disposable local outline picker as the generator suite.
+  const flags = {
+    CELESTE_TEST_FOREGROUND: foreground && !['font-sources', 'fidelity', 'font-generator', 'probe'].includes(phase),
+    CELESTE_TEST_FIDELITY: phase === 'fidelity',
+    CELESTE_TEST_PROBE: phase === 'probe',
+    CELESTE_FUNCTIONAL_TEST_RESTART: phase === 'restart',
+    CELESTE_FUNCTIONAL_TEST_EMPTY: phase === 'empty',
+    CELESTE_FUNCTIONAL_TEST_FONTS: phase === 'fonts',
+    CELESTE_FUNCTIONAL_TEST_FONT_LAB: phase === 'font-lab',
+    CELESTE_FUNCTIONAL_TEST_FONT_SOURCES: phase === 'font-sources',
+    CELESTE_FUNCTIONAL_TEST_FONT_GENERATOR: phase === 'font-generator' || phase === 'probe',
+  };
+  for (const [key, enabled] of Object.entries(flags)) {
+    if (enabled) env[key] = '1';
+    else delete env[key];
+  }
   delete env.CELESTE_FONT_LAB_RESULTS;
-  if (phase === 'restart') env.CELESTE_FUNCTIONAL_TEST_RESTART = '1';
-  if (phase === 'empty') env.CELESTE_FUNCTIONAL_TEST_EMPTY = '1';
-  if (phase === 'fonts') env.CELESTE_FUNCTIONAL_TEST_FONTS = '1';
-  if (phase === 'font-lab') env.CELESTE_FUNCTIONAL_TEST_FONT_LAB = '1';
-  if (phase === 'font-sources') env.CELESTE_FUNCTIONAL_TEST_FONT_SOURCES = '1';
-  if (phase === 'font-generator') env.CELESTE_FUNCTIONAL_TEST_FONT_GENERATOR = '1';
   const child = spawn(join(bundle, 'Contents/MacOS/celeste-dialog-tauri'), ['-ApplePersistenceIgnoreState', 'YES'],
     {cwd: root, env, stdio: ['ignore', 'pipe', 'pipe']});
   const closed = processClosed(child);
   let output = '';
   let launchError;
   child.on('error', error => {launchError = error;});
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => {output += bytes;});
-  const timeout = setTimeout(() => child.kill('SIGKILL'), 45000);
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => {
+    output += bytes;
+    if (phase === 'probe' && stream === child.stderr) process.stderr.write(bytes);
+  });
+  const timeout = setTimeout(() => child.kill('SIGKILL'), phase === 'probe' ? 300000 : 45000);
   try {
     const status = await closed;
     if (launchError) throw launchError;
@@ -76,6 +81,7 @@ async function run(root, phase = 'project', exit) {
     assert.equal(report.ok, true, report.error ?? output);
     assert.equal(status.code, 0, output);
     console.log('PASS packaged Tauri WKWebView — ' + report.phase);
+    if (phase === 'probe') console.log('MEASURE ' + JSON.stringify(report.metrics));
   } finally {
     clearTimeout(timeout);
     await stopProcess(child, closed);
@@ -119,6 +125,19 @@ await withTestDirectory('celeste-tauri-functional-', async directory => {
       const identity = execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print CFBundleIdentifier', join(bundle, 'Contents/Info.plist')],
         {encoding: 'utf8'}).trim();
       assert.equal(identity, 'io.github.randomquantifier.celeste-dialog-functional-test');
+      if (probe) {
+        const alternate = await createMod(root, 'Alternate', {'English.txt': 'ALTERNATE=The other project.'});
+        await writeFile(join(profile, 'font-generator.otc'), await readFile(join(repo, 'src-tauri/tests/fixtures/fontgen/fixture.otc')));
+        for (const count of [2000, 10000]) {
+          const source = benchmarkDialogue(count);
+          for (const file of ['English.txt', 'French.txt']) await writeFile(join(mod, 'Dialog', file), source);
+          await writeFile(prefs, JSON.stringify({recent: [{content, mod}, {content, mod: alternate}], context: {}, uiLanguage: 'en'}));
+          console.log('Hidden WKWebView, ' + count + ' IDs');
+          await run(root, 'probe');
+          assert.equal(await readFile(join(mod, 'Dialog/English.txt'), 'utf8'), source);
+        }
+        return;
+      }
       await run(root, 'font-sources');
       if (process.env.CELESTE_TAURI_FONT_SOURCES_ONLY === '1') return;
       const english = join(mod, 'Dialog/English.txt');

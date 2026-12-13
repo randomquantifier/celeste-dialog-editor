@@ -276,3 +276,12 @@ export async function addFontLabFixture(results, content, mod) {
       'FONT=Celeste Lab Alternate,64\nLAB_STANDALONE=A🙂\n'),
   ]);
 }
+
+export function benchmarkDialogue(count, denseEffects = false, warningFixture = false) {
+  const longText = '[MADELINE left normal]{~}' + 'A longer line of dialogue and text.{n}'.repeat(35) + '{/~}';
+  const effectText = ('{^ .75}{~}{femto_obfuscated 40 full}A longer line of text. ' +
+    '{/femto_obfuscated}{femto_caseshift}More words and characters.{/femto_caseshift}{/~}{/^}{n}').repeat(35);
+  return Array.from({length: count}, (_, i) => 'ENTRY_' + i + '=' +
+    (i === 1 ? longText : i === 2 && denseEffects ? effectText : 'Some short text.') +
+    (warningFixture ? ' Hello，friend！' : '')).join('\r\n');
+}

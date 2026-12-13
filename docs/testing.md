@@ -8,7 +8,8 @@ Install Node.js 24 or later and run `npm ci`. The routine suites generate their 
 | `npm run smoke` | Hidden Electron/Chromium regression suite. Requires a desktop session and loopback DevTools. Uses target-local input and focus emulation. |
 | `npm run test:tauri` | Hidden packaged WKWebView checks for unchanged property edits, undo/redo, font sources and generation. Requires macOS 14+, Rust, Xcode command-line tools and a logged-in desktop session. |
 | `npm run test:tauri -- --foreground` | Full packaged suite. Adds AppKit shortcuts and menus, cancellation and discard, project editing, restart, Problems, bilingual navigation, Unicode focus and optional font lab checks. |
-| `npm run bench -- --foreground` | Visible Chromium benchmark. Timing runs require foreground scheduling. |
+| `npm run test:tauri -- --background-probe` and `npm run bench -- --background-probe` | Separate generated workloads for hidden Source dispatch, switch readiness and resource lifetimes. Run the regular suites as well. |
+| `npm run bench -- --foreground` | Visible Chromium benchmark. Comparing presentation latency requires foreground scheduling. |
 | `npm run build:tauri` then `cargo test --locked --manifest-path src-tauri/Cargo.toml` | Native unit tests. Use the platform Rust dependencies in the [desktop workflow](../.github/workflows/desktop.yml). On a clean checkout, generate notice resources with `node scripts/bundle-notices.mjs <rust-target>` when required by the Tauri build configuration. |
 
 Native builds also require CMake 3.16 or newer and the target C compiler. `npm run build:tauri` prepares the pinned FreeType source archive before compiling the renderer. To prepare from an existing copy, set `CELESTE_FREETYPE_ARCHIVE` to the archive path and run `npm run prepare:freetype`. The cached archive is verified by SHA-256 and Cargo builds it without fetching source. Native font tests use the [geometric outlines](../src-tauri/tests/fixtures/fontgen/README.md) checked into the repository. They do not need the Python lab environment, a font download, or an installed game.
@@ -17,7 +18,7 @@ Native builds also require CMake 3.16 or newer and the target C compiler. `npm r
 
 Run builds, unit tests and compatible desktop tests in the background. For stabilization work, ask for approval once before a batch of visible tests. The foreground Tauri command keeps compatible cases hidden. Native key equivalents, window exit sheets and focused Visual caret checks need an active app. The project scenario mixes these with edits that its restart check depends on, so they run together. AppKit events are posted to the disposable application’s queue. Physical gestures, IME and system clipboard behavior remain manual checks.
 
-The Electron smoke suite uses a hidden window by default. For an approved visible reproduction use `npm run smoke -- --foreground`. The benchmark refuses to launch without `--foreground`. Never substitute hidden timings for the visible baseline. Leave review bundles unopened for manual acceptance.
+The Electron smoke suite uses a hidden window by default. For an approved visible reproduction use `npm run smoke -- --foreground`. The visible benchmark requires `--foreground`. The [hidden probe](performance.md#background-measurements) measures separate work without activation. Never substitute hidden timings for the visible baseline. Leave review bundles unopened for manual acceptance.
 
 ## Profiles and cleanup
 
@@ -25,7 +26,7 @@ On Windows, use a short absolute `CARGO_TARGET_DIR` if MSBuild reports a FileTra
 
 Electron tests pass a fresh `--user-data-dir`. The fixture includes a controlled `Mods` directory next to `Content`, so production discovery follows its normal rules without reaching a personal library. The smoke test uses a single disposable profile for its save and restart checks, and directs downloads into that profile's temporary directory tree.
 
-The Tauri runner builds a bundle with a separate identifier and the `functional-test` Cargo feature. It refuses to configure a production identifier and requires a marked disposable directory. All Tauri app directory APIs point to the temporary profile. WKWebView uses a nonpersistent store, and the test checks that a storage sentinel disappears on restart while generated preferences and dialogue saves persist. The native test build also rejects project paths outside its fixed generated fixture. Production builds omit the test feature and use the normal `npm run package` or Tauri release command.
+The Tauri runner builds a bundle with a separate identifier and the `functional-test` Cargo feature. It refuses to configure a production identifier and requires a marked disposable directory. All Tauri app directory APIs point to the temporary profile. WKWebView uses a nonpersistent store, and the test checks that a storage sentinel disappears on restart while generated preferences and dialogue saves persist. The native test build also rejects project paths outside its fixed generated fixture. The hidden probe additionally permits its own second generated project for repeated switches. Production builds omit the test feature and use the normal `npm run package` or Tauri release command.
 
 The runner uses `src-tauri/target/functional-test` by default. Set `CELESTE_TAURI_TEST_TARGET_DIR` to reuse a different dedicated QA Cargo cache. The runner removes the test bundle it created and leaves Cargo cache outputs for future runs. It refuses to replace a test bundle already present at that location.
 
@@ -65,7 +66,7 @@ CELESTE_TEST_REAL=1 CELESTE_TEST_PINNED_CHINESE=1 \
 ## Benchmark and artifact options
 
 - `BENCH_EFFECTS=1 npm run bench -- --foreground` adds a synthetic entry with size, Wave, case shift and full obfuscation. It records paint times, unique drawn canvas tiles, typing latency and editor mutations during animation.
-- `BENCH_IDS` controls the synthetic entry count, with 2,000 as the default. `BENCH_STRESS=1` adds the generated-project edit, save, and switch stress case. Use at least 100 entries.
+- `BENCH_IDS` controls the synthetic entry count, with 2,000 as the default. It is the only benchmark option for the Chromium background probe. The remaining options require a visible run. `BENCH_STRESS=1` adds the generated-project edit, save, and switch stress case. Use at least 100 entries.
 - `BENCH_PROBLEMS=open` measures with Problems visible. `BENCH_PROBLEMS=scan` adds punctuation to the generated entries and exercises scanning, virtual rows, and cancellation. `BENCH_WARNING_FIXTURE=1` adds the same warnings without opening Problems.
 - `CELESTE_PROFILE=1 npm run bench -- --foreground` uses the profiling Electron renderer. Run `npm run build` afterward to restore the standard development renderer.
 - `CELESTE_EDITOR_SCREENSHOT`, `CELESTE_PROBLEMS_SCREENSHOT`, and `BENCH_CPU_PROFILE` retain output at the explicitly supplied paths. Benchmark JSON goes to stdout.

@@ -180,11 +180,6 @@
         return id;
       };
       fonts.discardGeneration = id => {discarded.push(id); return nativeDiscard(id);};
-      await until(() => $('select[aria-label="Dialogue language"] option[value="Generator.txt"]'), 'Generated project opened');
-      select($('select[aria-label="Dialogue language"]'), 'Generator.txt');
-      const editor = await until(() => view()?.state.doc.toString().includes('{+INSERT}') && view(), 'Fixture first entry opened');
-      editor.dispatch({changes: {from: editor.state.doc.length, insert: 'T'}});
-      $('#problems-panel') || $('button[aria-controls="problems-panel"]').click();
       const launch = () => [...document.querySelectorAll('#problems-panel button')].find(button => button.textContent === 'Font Generator');
       const modal = () => $('dialog.font-generator[open]');
       const field = label => [...modal().querySelectorAll('label')].find(element => element.firstChild?.textContent === label)
@@ -193,6 +188,49 @@
       const glyphs = () => modal().querySelector('.font-character-summary code')?.textContent ?? '';
       const result = () => modal().querySelector('.font-result')?.textContent ?? '';
       const open = async () => { (await until(launch, 'Open Font Generator from Problems')).click(); await until(modal, 'Font Generator opened'); };
+      const enter = (element, value) => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(element, value);
+        element.dispatchEvent(new Event('input', {bubbles: true}));
+      };
+      async function stageStandalone() {
+        select(field('Mode'), 'standalone');
+        button('Choose Outline Font…').click();
+        await until(() => field('Collection Face')?.options.length === 2, 'Collection faces are listed from the local outline');
+        select(field('Collection Face'), '1');
+        type(field('Font Name'), 'Fixture New Font');
+        type(field('Logical Font Size'), '48');
+        select(field('Scope'), 'manual');
+        enter(field('Characters'), 'A𠀀🙂');
+        await until(() => !button('Generate').disabled, 'Standalone generation is ready');
+        button('Generate').click();
+        await until(() => result().includes('2 glyphs staged.') && result().includes('𠀀'), 'Selected collection face controls standalone glyph coverage');
+      }
+      if (typeof backgroundProbe === 'function') {
+        const probe = await backgroundProbe();
+        const cycles = [];
+        for (let i = 0; i < 16; i++) {
+          await probe.cycle();
+          $('#problems-panel') || $('button[aria-controls="problems-panel"]').click();
+          await open();
+          await stageStandalone();
+          await until(() => modal().querySelector('.font-stage-preview canvas:not([hidden])'), 'Rendered staged glyphs');
+          const id = last.id;
+          modal().querySelector('[aria-label="Close"]').click();
+          await until(() => discarded.includes(id) && !modal(), 'Stage discarded');
+          check(await fonts.generationStatus(id) === null, 'Closed stage no longer registered');
+          delete window.__hostKiB;
+          window.__celesteFunctionalNativeKey = 'host-rss';
+          await until(() => window.__hostKiB, 'Host RSS');
+          cycles.push({hostKiB: window.__hostKiB, ...probe.snapshot()});
+        }
+        window.__celesteFunctionalResult = {ok: true, phase: 'background probe', metrics: {timings: probe.timings, cycles}};
+        return;
+      }
+      await until(() => $('select[aria-label="Dialogue language"] option[value="Generator.txt"]'), 'Generated project opened');
+      select($('select[aria-label="Dialogue language"]'), 'Generator.txt');
+      const editor = await until(() => view()?.state.doc.toString().includes('{+INSERT}') && view(), 'Fixture first entry opened');
+      editor.dispatch({changes: {from: editor.state.doc.length, insert: 'T'}});
+      $('#problems-panel') || $('button[aria-controls="problems-panel"]').click();
       await open();
       check(field('Scope').value === 'language', 'Every opening defaults to Current Language File');
       await until(() => field('Font').value === 'simplified-chinese', 'Effective FNT selects Simplified Chinese');
@@ -235,10 +273,6 @@
 
       select(field('Scope'), 'manual');
       const manual = field('Characters');
-      const enter = (element, value) => {
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(element, value);
-        element.dispatchEvent(new Event('input', {bubbles: true}));
-      };
       enter(manual, 'To');
       await until(() => !button('Generate').disabled, 'Manual input is ready');
       let release;
@@ -265,17 +299,7 @@
       await until(() => field('Font').value === 'simplified-chinese' && modal().textContent.includes('Ready offline'), 'Cached font is reused on reopening');
       check(field('Scope').value === 'language' && downloads === 2, 'Scope resets while the cache is preserved');
 
-      select(field('Mode'), 'standalone');
-      button('Choose Outline Font…').click();
-      await until(() => field('Collection Face')?.options.length === 2, 'Collection faces are listed from the local outline');
-      select(field('Collection Face'), '1');
-      type(field('Font Name'), 'Fixture New Font');
-      type(field('Logical Font Size'), '48');
-      select(field('Scope'), 'manual');
-      enter(field('Characters'), 'A𠀀🙂');
-      await until(() => !button('Generate').disabled, 'Standalone generation is ready');
-      button('Generate').click();
-      await until(() => result().includes('2 glyphs staged.') && result().includes('𠀀'), 'Selected collection face controls standalone glyph coverage');
+      await stageStandalone();
       check(last.request.mode.kind === 'standalone' && last.request.outline.faceIndex === 1, 'Standalone request carries the selected face');
       const staged = await fonts.generationStatus(last.id);
       const newFont = new TextDecoder().decode(await fonts.readStagedAsset(last.id, staged.virtualPath));

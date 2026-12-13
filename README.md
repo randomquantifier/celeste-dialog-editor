@@ -129,13 +129,13 @@ The preview builds an asset stack from vanilla, resolved dependencies, manually 
 - `src/main/` and `tests/electron-smoke.mjs` provide the pinned Electron behavior baseline and shared renderer regression coverage. Run the Electron harness with generated fixtures using `npm run smoke`. See the [testing guide](docs/testing.md) for packaged Tauri verification, benchmarks, and opt-in game compatibility checks.
 - Use `CELESTE_TEST_REAL=1 node tests/resource-parity.mjs /path/to/Content /path/to/Mods/UnpackedMod` to compare ordered resource layers, warnings and bytes against the pinned Electron checkout. `CELESTE_ELECTRON_BASELINE` overrides the default sibling checkout path.
 
-The [architecture proposal](docs/tauri-architecture.md), [paired performance results](docs/tauri-milestone-3.md#repeated-macos-performance-comparison) and [release checklist](docs/experimental-release.md) describe the implementation and verification. In 12 alternating macOS ARM64 launches, median first preview was 6.13 s in Electron and 1.22 s in the experimental edition. Total observed app-and-helper RSS was 853 MiB and 633 MiB respectively. The run used warmed filesystem caches, and RSS counts shared pages in more than one process. Two animation frames also span different amounts of wall time in the two engines.
+The [maintenance guide](docs/architecture.md) traces an edit from file bytes to Preview and back. See the [performance guide](docs/performance.md) for the v0.1.5 baseline and the [Checkpoint D report](docs/checkpoint-d.md) for current evidence and open checks. The [original proposal](docs/tauri-architecture.md), [earlier paired measurements](docs/tauri-milestone-3.md#repeated-macos-performance-comparison) and [distribution checklist](docs/experimental-release.md) preserve the port history.
 
 ## Current limitations
 
 The active mod must be unpacked. Mod DLLs, runtime-defined sprite banks, Everest hooks and the enabled-mod blacklist are outside the standalone asset model. The preview models textbox behavior. Runtime cutscenes and map-specific state can add behavior the editor cannot reproduce. Resource indexes are rebuilt on refresh.
 
-The v0.1.3 features passed manual acceptance in macOS ARM64 review builds. The packaged regression suite uses WKWebView and injected AppKit key events. Intel Rust tests for earlier versions ran under Rosetta, and a Windows WebView2 tester confirmed an earlier Visual Mode fix. The v0.1.3 hosted installers and clean-machine runtime checks for Windows, Linux, native Intel macOS, and macOS 14 remain pending. See the [platform status](docs/tauri-milestone-3.md#packaging-and-platform-status).
+The packaged regression suite uses macOS WKWebView. Native shortcuts and focus require separate foreground checks. Earlier [platform results](docs/tauri-milestone-3.md#packaging-and-platform-status) cover specific builds only. Verify each new installer and runtime on its target platform.
 
 For caret and preview troubleshooting, enable **File → Settings → Visual click diagnostics**. Capture is off by default.
 

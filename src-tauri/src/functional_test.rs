@@ -49,7 +49,9 @@ pub fn check_paths(preference_file: &Path, paths: &Paths) -> Result<()> {
         path.canonicalize().is_ok_and(|path| path == expected)
     }
     if matches(&paths.content, &root.join("Fixture Game/Content"))
-        && matches(&paths.editable, &root.join("Review Mod"))
+        && (matches(&paths.editable, &root.join("Review Mod"))
+            || (std::env::var_os("CELESTE_TEST_PROBE").is_some()
+                && matches(&paths.editable, &root.join("Alternate"))))
         && paths.extras.is_empty()
     {
         Ok(())
@@ -59,6 +61,11 @@ pub fn check_paths(preference_file: &Path, paths: &Paths) -> Result<()> {
 }
 
 pub fn script() -> String {
+    let probe = if std::env::var_os("CELESTE_TEST_PROBE").is_some() {
+        include_str!("../../tests/support/background-probe.js")
+    } else {
+        ""
+    };
     let exit = serde_json::json!(std::env::var("CELESTE_TEST_EXIT").ok());
     let fidelity = std::env::var_os("CELESTE_TEST_FIDELITY").is_some();
     let restart = std::env::var_os("CELESTE_FUNCTIONAL_TEST_RESTART").is_some();
@@ -68,7 +75,7 @@ pub fn script() -> String {
     let font_sources = std::env::var_os("CELESTE_FUNCTIONAL_TEST_FONT_SOURCES").is_some();
     let font_generator = std::env::var_os("CELESTE_FUNCTIONAL_TEST_FONT_GENERATOR").is_some();
     format!(
-        "window.__celesteTestFidelity = {fidelity}; window.__celesteTestExit = {exit}; window.__celesteTestRestart = {restart}; window.__celesteTestEmpty = {empty}; window.__celesteTestFonts = {fonts}; window.__celesteTestFontLab = {font_lab}; window.__celesteTestFontSources = {font_sources}; window.__celesteTestFontGenerator = {font_generator};\n{SCRIPT}"
+        "window.__celesteTestFidelity = {fidelity}; window.__celesteTestExit = {exit}; window.__celesteTestRestart = {restart}; window.__celesteTestEmpty = {empty}; window.__celesteTestFonts = {fonts}; window.__celesteTestFontLab = {font_lab}; window.__celesteTestFontSources = {font_sources}; window.__celesteTestFontGenerator = {font_generator};\n{probe}\n{SCRIPT}"
     )
 }
 
@@ -120,6 +127,19 @@ pub fn collect(window: WebviewWindow) {
                     }
                     #[cfg(target_os = "macos")]
                     if let Some(request) = value.as_str() {
+                        if request == "host-rss" {
+                            let output = std::process::Command::new("/bin/ps")
+                                .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                                .output()
+                                .expect("sample test host RSS");
+                            let rss: u64 = String::from_utf8_lossy(&output.stdout)
+                                .trim().parse().expect("RSS in KiB");
+                            eprintln!("Test host RSS {rss} KiB");
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = window.eval(format!("window.__hostKiB = {rss}"));
+                            }
+                            return;
+                        }
                         if request == "exit" {
                             app.exit(87); // Distinct from the runner's own success/failure codes.
                             return;

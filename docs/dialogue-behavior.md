@@ -2,6 +2,12 @@
 
 These observations come from the locally installed vanilla Celeste assembly and the Everest-patched assembly. The relevant methods have the same behavior in both for these cases.
 
+## Authored source
+
+A leading `#` after the entry delimiter belongs to the dialogue. A continuation line whose trimmed text starts with `#` is a comment. For example, renaming OLD updates the reference in `CALL=# literal {+OLD}` and leaves the same reference in a continuation comment untouched. Recognition and expansion do not authorize rewriting a file. No-op property changes preserve the source, dirty state and undo history.
+
+Visual hides syntax in the same source document. A nonempty selection sets the scope for all eight attribute controls. Without a selection, the attribute bar edits the relevant run. The first intersecting text supplies the controls. A command alone cannot reformat adjacent text. At a shared page boundary a backward Visual caret belongs to the preceding page and a forward caret to the next. Source retains compiler positioning. See [interaction examples](checkpoint-c.md#interactions).
+
 ## Inserted dialogue and padding
 
 Use `{+ID}` for portability. The installed vanilla and Everest text loaders both accept leading whitespace after the plus. Trailing whitespace is part of the lookup key. With only `ID` defined, `{+ id}` resolves and `{+ ID }` normally produces `[XXX]`. A space before the plus prevents the insert match.

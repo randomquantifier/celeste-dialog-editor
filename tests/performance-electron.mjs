@@ -1,17 +1,21 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {setTimeout as wait} from 'node:timers/promises';
 
-import {createContent} from './support/fixtures.mjs';
+import {benchmarkDialogue, createContent} from './support/fixtures.mjs';
 import {processClosed, stopProcess} from './support/process.mjs';
 import {dialogueFile, gameContent, optionalCheck, realResources, requireDialogueIds} from './support/real-resources.mjs';
 
-if (!process.argv.includes('--foreground')) {
+const probe = process.argv.includes('--background-probe');
+if (probe && (process.argv.includes('--foreground') || realResources)) throw new Error('Hidden probes require generated fixtures only.');
+if (probe && ['BENCH_STRESS', 'BENCH_EFFECTS', 'BENCH_PROBLEMS', 'BENCH_WARNING_FIXTURE', 'BENCH_CPU_PROFILE']
+  .some(key => process.env[key])) throw new Error('Only BENCH_IDS applies to the background probe.');
+if (!probe && !process.argv.includes('--foreground')) {
   throw new Error('Benchmarks require foreground approval. Run npm run bench -- --foreground for comparable timing.');
 }
 
@@ -30,37 +34,33 @@ const denseEffects = !realMod && process.env.BENCH_EFFECTS === '1';
 const stress = !realMod && process.env.BENCH_STRESS === '1';
 if (stress && count < 100) throw new Error('BENCH_STRESS requires at least 100 synthetic entries.');
 const folder = await mkdtemp(join(tmpdir(), 'celeste-performance-'));
-const mod = realMod || join(folder, 'Synthetic');
+const mod = realMod || join(folder, probe ? 'Review Mod' : 'Synthetic');
 const profile = join(folder, 'profile');
 const alternate = join(folder, 'Alternate');
 let processHandle;
 let closed;
 let socket;
-try {
+async function benchmark() {
   const content = realContent || await createContent(folder);
   await mkdir(profile);
   if (!realMod) {
     await mkdir(join(mod, 'Dialog'), {recursive: true});
-    const longText = '[MADELINE left normal]{~}' + 'A longer line of dialogue and text.{n}'.repeat(35) + '{/~}';
-    const effectText = ('{^ .75}{~}{femto_obfuscated 40 full}A longer line of text. ' +
-      '{/femto_obfuscated}{femto_caseshift}More words and characters.{/femto_caseshift}{/~}{/^}{n}').repeat(35);
-    const source = Array.from({length: count}, (_, i) => 'ENTRY_' + i + '=' +
-      (i === 1 ? longText : i === 2 && denseEffects ? effectText : 'Some short text.') +
-      (warningFixture ? ' Hello，friend！' : '')).join('\r\n');
+    const source = benchmarkDialogue(count, denseEffects, warningFixture);
     const references = stress ? '\r\nREFERENCE_PROBE={+REFERENCE_MIDDLE}\r\nREFERENCE_MIDDLE={+ENTRY_0}' : '';
     await Promise.all(['English', 'French'].map(lang => writeFile(join(mod, 'Dialog', lang + '.txt'), source + references)));
-    if (stress) {
+    if (stress || probe) {
       await mkdir(join(alternate, 'Dialog'), {recursive: true});
       await writeFile(join(alternate, 'Dialog', 'English.txt'), 'ALTERNATE=The other project.');
     }
   }
-  const recent = (stress ? [mod, alternate] : [mod]).map(mod => ({content: resolve(content), mod: resolve(mod)}));
+  const recent = (stress || probe ? [mod, alternate] : [mod]).map(mod => ({content: resolve(content), mod: resolve(mod)}));
   await writeFile(join(profile, 'editor-preferences.json'), JSON.stringify({recent, context: {}}));
   const electron = createRequire(import.meta.url)('electron');
   const start = performance.now();
   processHandle = spawn(electron, ['--remote-debugging-port=0', '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--user-data-dir=' + profile, process.cwd(),
-    ...(process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])]);
+    ...(process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])],
+    {env: {...process.env, CELESTE_SMOKE_BACKGROUND: probe ? '1' : '0'}});
   closed = processClosed(processHandle);
   let launchError;
   processHandle.on('error', error => {launchError = error;});
@@ -112,6 +112,19 @@ try {
     for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', {type, key, code, modifiers});
   };
   const waitForPaint = () => run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+  if (probe) {
+    const script = await readFile(new URL('./support/background-probe.js', import.meta.url), 'utf8');
+    await until(() => run("Boolean(document.querySelector('.entry.selected'))"));
+    const timings = await run(script + '\nbackgroundProbe().then(probe => (window.probe = probe).timings)');
+    const cycles = [];
+    for (let i = 0; i < 8; i++) {
+      await run('window.probe.cycle()');
+      await call('HeapProfiler.collectGarbage');
+      cycles.push({heap: (await call('Runtime.getHeapUsage')).usedSize, ...await run('window.probe.snapshot()')});
+    }
+    console.log(JSON.stringify({runtime: 'hidden Chromium', count, timings, cycles}));
+    return;
+  }
   await call('Page.bringToFront');
   await call('Performance.enable');
   if (process.env.BENCH_CPU_PROFILE) {await call('Profiler.enable'); await call('Profiler.start');}
@@ -373,6 +386,10 @@ try {
   const heapAfterCollection = await call('Runtime.getHeapUsage');
   console.log(JSON.stringify({openingMs: +opening.toFixed(1), switchingMs: stats(switching.map(item => item.editorMs)), previewSwitchingMs: stats(switching.map(item => item.previewMs)), startup, stages, effectFrames, virtualChecks, stressChecks, problemsChecks, before, after,
     heapBeforeCollection, heapAfterCollection}, null, 2));
+}
+
+try {
+  await benchmark();
 } finally {
   socket?.close();
   try { await stopProcess(processHandle, closed); }

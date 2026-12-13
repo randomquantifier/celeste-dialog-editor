@@ -1,12 +1,29 @@
 # Editor performance
 
-## Reproduce the measurements
+Use the [v0.1.5 control](checkpoint-a.md#measurements) and [Checkpoint C results](checkpoint-c.md#performance) for visible comparisons. The [Checkpoint D report](checkpoint-d.md) records separate hidden measurements. Earlier real-project and cache results below are historical.
+
+## Background measurements
+
+Run each command separately, with profiling off and generated fixtures. The packaged command runs both sizes. Each process reports JSON with three rounds of raw samples, then eight lifetime observations in Chromium or sixteen in WKWebView.
+
+```sh
+npm run build
+BENCH_IDS=2000 node tests/performance-electron.mjs --background-probe
+BENCH_IDS=10000 node tests/performance-electron.mjs --background-probe
+npm run test:tauri -- --background-probe
+```
+
+The [shared probe](../tests/support/background-probe.js) measures synchronous CodeMirror Source dispatch. It restores the entry and checks cleanliness. It alternates short and long entries, observing the heading and a matching, ready Preview in the DOM. These intervals exclude physical key delivery and display presentation. A zero-delay timer posted after each click helps detect background scheduling delays. Timer precision and background load still matter.
+
+Each cycle opens the alternate project, returns, refreshes resources and renders a reference before closing its picker. WKWebView also renders and discards a local standalone font stage and checks that its ID is gone. Chromium reports JS heap after explicit collection. Tauri samples the native host process RSS in KiB. Weak references count surviving bitmap and canvas wrappers created during the cycles. Summed pixel area estimates logical image size. It excludes initial allocations and cannot measure graphics memory. Mounted canvas area can overlap the tracked set. Never add these quantities together. A hidden WKWebView can suspend the picker’s deferred focus callback indefinitely. See the [isolation experiment](checkpoint-d.md#why-older-surfaces-survived) before interpreting old surfaces as a cache leak.
+
+## Reproduce the visible measurements
 
 The default benchmark generates Content and a controlled Mods library, matching English and French files, and a disposable Electron profile. An explicitly configured real-project run reads the supplied project and keeps edits in memory. See the [testing guide](testing.md) for inputs and cleanup.
 
 ```sh
 npm ci
-CELESTE_PROFILE=1 npm run build
+npm run build
 BENCH_IDS=2000 node tests/performance-electron.mjs --foreground
 BENCH_IDS=10000 node tests/performance-electron.mjs --foreground
 
@@ -17,6 +34,8 @@ CELESTE_TEST_REAL=1 CELESTE_CONTENT_DIR="/path/to/Celeste/Content" \
   BENCH_CPU_PROFILE="/tmp/celeste-editor.cpuprofile" \
   node tests/performance-electron.mjs --foreground
 ```
+
+For the stable comparison use a normal build. To include React and internal profiling in a separate investigation, build with `CELESTE_PROFILE=1 npm run build`.
 
 The Chrome DevTools Protocol sends native typing, caret, and Shift-selection input and waits for two animation frames. Those times include dispatch, renderer work, and the display refresh interval. The script also measures process launch to first preview, editor switching, switch to rendered preview, document editing, language preparation, layout compilation, React Profiler commits, DOM nodes, and heap usage before and after an explicit collection. Interactive cases use ten samples each and switching uses eight. The generated fixtures also verify that Locate reaches the last offscreen ID and that both lists keep a bounded number of mounted rows. Load the optional CPU profile in Chromium DevTools or another CPU profile viewer. Run a normal `npm run build` to restore the production renderer after profiling.
 
